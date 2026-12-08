@@ -39,7 +39,9 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 | --- | --- |
 | `Enter` | Run selected command |
 | `F1` | Open or close the command details popup |
-| `Esc` | Close the command details popup |
+| `F2` | Open or close the configuration editor |
+| `Ctrl+S` | Save configuration and reload commands (inside the editor) |
+| `Esc` | Close the command details popup or configuration editor |
 | `Ctrl+D` | Open an interactive terminal in the configured shell |
 | `Ctrl+Q` | Quit application |
 

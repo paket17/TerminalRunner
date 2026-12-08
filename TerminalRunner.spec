@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo,
     StringFileInfo,
@@ -64,15 +64,20 @@ version_info = VSVersionInfo(
     ],
 )
 
-datas = collect_data_files("terminalrunner")
+yaml_datas, yaml_binaries, yaml_hiddenimports = collect_all("tree_sitter_yaml")
+datas = (
+    collect_data_files("terminalrunner")
+    + collect_data_files("textual", includes=["tree-sitter/highlights/yaml.scm"])
+    + yaml_datas
+)
 
 
 a = Analysis(
     ["terminalrunner\\__main__.py"],
     pathex=[],
-    binaries=[],
+    binaries=yaml_binaries,
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=yaml_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

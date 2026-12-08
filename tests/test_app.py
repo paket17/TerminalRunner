@@ -7,9 +7,9 @@ from unittest.mock import Mock, patch
 
 from textual.command import CommandPalette
 from textual.events import MouseScrollDown
-from textual.widgets import Button
+from textual.widgets import Button, TextArea
 
-from terminalrunner.app import CommandInfoPanel, TerminalRunnerApp
+from terminalrunner.app import CommandInfoPanel, ConfigEditorPanel, TerminalRunnerApp
 from terminalrunner.models import CommandDefinition
 from terminalrunner.runner import CommandResult
 
@@ -526,3 +526,215 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("shift+tab")
             self.assertEqual(app.selected_index, 1)
             self.assertIs(app.focused, app.query_one("#command-1", Button))
+
+    async def test_f2_opens_config_editor_and_escape_closes_it(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        initial_yaml = (
+            "commands:\n"
+            "  - title: Hello\n"
+            "    description: Print greeting\n"
+            "    command: echo hello\n"
+        )
+        config_path.write_text(initial_yaml, encoding="utf-8")
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+
+            panel = app.query_one(ConfigEditorPanel)
+            editor = panel.query_one("#config-editor-input", TextArea)
+            self.assertTrue(panel.display)
+            self.assertFalse(app.query_one("#commands-title").display)
+            self.assertFalse(app.query_one("#command-list").display)
+            self.assertFalse(app.query_one("#command-summary").display)
+            self.assertTrue(app.query_one("#status-bar").display)
+            self.assertEqual(
+                str(panel.query_one("#config-editor-path").render()),
+                str(config_path),
+            )
+            self.assertEqual(editor.text, initial_yaml)
+            self.assertEqual(editor.language, "yaml")
+            self.assertTrue(editor._highlights)
+            self.assertIs(app.focused, editor)
+
+            await pilot.press("escape")
+
+            self.assertFalse(panel.display)
+            self.assertTrue(app.query_one("#commands-title").display)
+            self.assertTrue(app.query_one("#command-list").display)
+            self.assertTrue(app.query_one("#command-summary").display)
+            self.assertIs(app.focused, app.query_one("#command-0", Button))
+
+    async def test_f2_toggles_config_editor_and_close_button_returns(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: Hello\n    command: echo hello\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            self.assertTrue(app.query_one(ConfigEditorPanel).display)
+
+            await pilot.press("f2")
+            self.assertFalse(app.query_one(ConfigEditorPanel).display)
+            self.assertIs(app.focused, app.query_one("#command-0", Button))
+
+            await pilot.press("f2")
+            await pilot.click("#config-editor-close")
+            self.assertFalse(app.query_one(ConfigEditorPanel).display)
+            self.assertIs(app.focused, app.query_one("#command-0", Button))
+
+    async def test_tab_and_arrows_work_inside_config_editor(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n"
+            "  - title: First\n"
+            "    command: echo 1\n"
+            "  - title: Second\n"
+            "    command: echo 2\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            editor = app.query_one("#config-editor-input", TextArea)
+            editor.load_text("")
+            await pilot.press("tab")
+            await pilot.press("down")
+
+            self.assertEqual(editor.text, "  ")
+            self.assertEqual(app.selected_index, 0)
+
+    async def test_ctrl_s_saves_config_and_reloads_commands(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n"
+            "  - title: First\n"
+            "    description: Old description\n"
+            "    command: echo first\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path, self.state_path)
+        updated_yaml = (
+            "shell: pwsh\n"
+            "commands:\n"
+            "  - title: Updated\n"
+            "    description: New description\n"
+            "    command: Write-Host updated\n"
+            "  - title: Second\n"
+            "    command: Write-Host second\n"
+        )
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            editor = app.query_one("#config-editor-input", TextArea)
+            editor.load_text(updated_yaml)
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+
+            panel = app.query_one(ConfigEditorPanel)
+            self.assertTrue(panel.display)
+            status = app.query_one("#status-message")
+            self.assertTrue(status.has_class("status-success"))
+            self.assertEqual(str(status.render()), "✅ Config saved and reloaded")
+            self.assertEqual(config_path.read_text(encoding="utf-8"), updated_yaml)
+            self.assertEqual(app.executor.shell, "pwsh")
+            self.assertEqual([cmd.title for cmd in app.commands], ["Updated", "Second"])
+
+            await pilot.press("escape")
+            self.assertEqual(
+                str(app.query_one("#status-message").render()),
+                "✅ Config saved and reloaded",
+            )
+            self.assertIs(app.focused, app.query_one("#command-0", Button))
+            self.assertEqual(
+                app.query_one("#command-summary-command").render(),
+                "Write-Host updated",
+            )
+
+    async def test_ctrl_cyrillic_s_saves_config_and_reloads_commands(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: First\n    command: echo 1\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path, self.state_path)
+        updated_yaml = "commands:\n  - title: Reloaded\n    command: echo 2\n"
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            app.query_one("#config-editor-input", TextArea).load_text(updated_yaml)
+            await pilot.press("ctrl+ы")
+            await pilot.pause()
+
+            self.assertEqual([cmd.title for cmd in app.commands], ["Reloaded"])
+            self.assertEqual(config_path.read_text(encoding="utf-8"), updated_yaml)
+
+    async def test_ctrl_s_with_invalid_config_does_not_overwrite_file(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        initial_yaml = "commands:\n  - title: First\n    command: echo 1\n"
+        config_path.write_text(initial_yaml, encoding="utf-8")
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            panel = app.query_one(ConfigEditorPanel)
+            panel.query_one("#config-editor-input", TextArea).load_text(
+                "commands:\n  - title: Broken\n    unknown_key: 1\n"
+            )
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+
+            status = app.query_one("#status-message")
+            self.assertTrue(status.has_class("status-error"))
+            self.assertIn("unknown fields: unknown_key", str(status.render()))
+            self.assertEqual(config_path.read_text(encoding="utf-8"), initial_yaml)
+            self.assertEqual([cmd.title for cmd in app.commands], ["First"])
+
+            await pilot.press("escape")
+            self.assertEqual(str(app.query_one("#status-message").render()), "  ")
+
+    async def test_f2_recovers_from_broken_startup_configuration(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text("commands: [", encoding="utf-8")
+        app = TerminalRunnerApp(config_path, self.state_path)
+        fixed_yaml = "commands:\n  - title: Recovered\n    command: echo ok\n"
+
+        async with app.run_test() as pilot:
+            self.assertIsNotNone(app.configuration_error)
+            self.assertTrue(app.query_one("#configuration-error").display)
+
+            await pilot.press("f2")
+            app.query_one("#config-editor-input", TextArea).load_text(fixed_yaml)
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+
+            self.assertIsNone(app.configuration_error)
+            self.assertEqual([cmd.title for cmd in app.commands], ["Recovered"])
+
+            await pilot.press("escape")
+            self.assertTrue(app.query_one("#command-list").display)
+            self.assertIs(app.focused, app.query_one("#command-0", Button))
+
+    async def test_resizing_during_config_editor_keeps_editor_focused(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: Hello\n    command: echo hi\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("f2")
+            editor = app.query_one("#config-editor-input", TextArea)
+            self.assertIs(app.focused, editor)
+            self.assertGreaterEqual(editor.size.height, 15)
+
+            await pilot.resize_terminal(80, 30)
+            await pilot.pause()
+
+            self.assertTrue(app.query_one(ConfigEditorPanel).display)
+            self.assertIs(app.focused, editor)

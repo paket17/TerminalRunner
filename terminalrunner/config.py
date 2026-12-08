@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 import yaml
 
@@ -27,7 +28,29 @@ def default_config_path() -> Path:
 
 
 def load_catalog(path: Path) -> CommandCatalog:
-    data = _read_yaml_mapping(path)
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigurationError(
+            f"Unable to read configuration {path}: {error}"
+        ) from error
+    except UnicodeError as error:
+        raise ConfigurationError(f"Invalid YAML in {path}: {error}") from error
+    return parse_catalog_text(content, source=path)
+
+
+def parse_catalog_text(
+    content: str, source: Path | str = "<config>"
+) -> CommandCatalog:
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        raise ConfigurationError(f"Invalid YAML in {source}: {error}") from error
+
+    if not isinstance(data, dict):
+        raise ConfigurationError(
+            "Configuration must contain a non-empty commands list."
+        )
     _reject_unknown_fields(data, ALLOWED_TOP_LEVEL_FIELDS, "Configuration")
     shell = _parse_shell(data)
     entries = _parse_command_entries(data)
@@ -37,22 +60,31 @@ def load_catalog(path: Path) -> CommandCatalog:
     return CommandCatalog(commands=commands, shell=shell)
 
 
-def _read_yaml_mapping(path: Path) -> dict[object, object]:
+def save_config_text(path: Path, content: str) -> None:
+    temporary_path: Path | None = None
     try:
-        with path.open(encoding="utf-8") as config_file:
-            data = yaml.safe_load(config_file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as config_file:
+            temporary_path = Path(config_file.name)
+            config_file.write(content)
+        os.replace(temporary_path, path)
     except OSError as error:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise ConfigurationError(
-            f"Unable to read configuration {path}: {error}"
+            f"Unable to save configuration {path}: {error}"
         ) from error
-    except (UnicodeError, yaml.YAMLError) as error:
-        raise ConfigurationError(f"Invalid YAML in {path}: {error}") from error
-
-    if not isinstance(data, dict):
-        raise ConfigurationError(
-            "Configuration must contain a non-empty commands list."
-        )
-    return data
 
 
 def _reject_unknown_fields(

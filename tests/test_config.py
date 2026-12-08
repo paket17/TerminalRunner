@@ -3,7 +3,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from terminalrunner.config import ConfigurationError, default_config_path, load_catalog
+from terminalrunner.config import (
+    ConfigurationError,
+    default_config_path,
+    load_catalog,
+    parse_catalog_text,
+    save_config_text,
+)
 
 
 class CommandConfigurationTests(unittest.TestCase):
@@ -256,3 +262,23 @@ commands:
                 ConfigurationError, "Unable to read configuration"
             ):
                 load_catalog(Path(directory))
+
+    def test_parses_catalog_text_and_reports_invalid_yaml(self) -> None:
+        catalog = parse_catalog_text(
+            "shell: pwsh\ncommands:\n  - title: Greet\n    command: echo hi\n"
+        )
+        self.assertEqual(catalog.shell, "pwsh")
+        self.assertEqual(len(catalog.commands), 1)
+        self.assertEqual(catalog.commands[0].title, "Greet")
+
+        with self.assertRaisesRegex(ConfigurationError, "Invalid YAML"):
+            parse_catalog_text("commands: [unclosed", source="commands.yaml")
+
+    def test_save_config_text_writes_atomically_without_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "nested" / "commands.yaml"
+            content = "commands:\n  - title: Hello\n    command: echo hi\n"
+            save_config_text(path, content)
+
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+            self.assertEqual(list(path.parent.iterdir()), [path])
