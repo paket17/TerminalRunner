@@ -11,9 +11,9 @@ if exist dist rmdir /s /q dist
 py -m PyInstaller --noconfirm --clean TerminalRunner.spec
 if errorlevel 1 exit /b %errorlevel%
 
-copy /y "terminalrunner\commands.yaml" "dist\commands.yaml" >nul
+copy /y "terminalrunner\commands.yaml" "dist\TerminalRunner\commands.yaml" >nul
 if errorlevel 1 exit /b %errorlevel%
 
 echo.
-echo Built dist\TerminalRunner.exe and dist\commands.yaml
+echo Built dist\TerminalRunner\TerminalRunner.exe and dist\TerminalRunner\commands.yaml
 endlocal

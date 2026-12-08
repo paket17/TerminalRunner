@@ -118,7 +118,7 @@ TerminalRunner передаёт строку `command` выбранной обо
 build-exe.bat
 ```
 
-Можно также дважды щёлкнуть `build-exe.bat` в Проводнике. Скрипт установит инструменты разработки, удалит существующие `build/` и `dist/`, соберёт приложение через PyInstaller и создаст `dist\TerminalRunner.exe` вместе с `dist\commands.yaml`. Редактируйте `dist\commands.yaml`, чтобы изменить каталог команд без новой сборки.
+Можно также дважды щёлкнуть `build-exe.bat` в Проводнике. Скрипт установит инструменты разработки, удалит существующие `build/` и `dist/`, соберёт приложение через PyInstaller (`onedir`, без UPX) и создаст `dist\TerminalRunner\TerminalRunner.exe` вместе с `dist\TerminalRunner\commands.yaml`. Редактируйте `dist\TerminalRunner\commands.yaml`, чтобы изменить каталог команд без новой сборки.
 
 ## Настройка и разработка
 

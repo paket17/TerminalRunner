@@ -118,7 +118,7 @@ On Windows, run from the repository root:
 build-exe.bat
 ```
 
-You can also double-click `build-exe.bat` in File Explorer. The script will install dev dependencies, remove existing `build/` and `dist/` directories, build the application using PyInstaller, and produce `dist\TerminalRunner.exe` along with `dist\commands.yaml`. Edit `dist\commands.yaml` to modify the command catalog without rebuilding.
+You can also double-click `build-exe.bat` in File Explorer. The script will install dev dependencies, remove existing `build/` and `dist/` directories, build the application using PyInstaller (`onedir`, without UPX), and produce `dist\TerminalRunner\TerminalRunner.exe` along with `dist\TerminalRunner\commands.yaml`. Edit `dist\TerminalRunner\commands.yaml` to modify the command catalog without rebuilding.
 
 ## Configuration and Development
 
