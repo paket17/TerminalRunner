@@ -4,7 +4,10 @@ import sys
 
 import yaml
 
-from .models import CommandDefinition, CommandStep
+from .models import CommandCatalog, CommandDefinition
+
+ALLOWED_TOP_LEVEL_FIELDS = {"shell", "commands"}
+ALLOWED_ENTRY_FIELDS = {"title", "description", "command"}
 
 
 class ConfigurationError(ValueError):
@@ -23,7 +26,18 @@ def default_config_path() -> Path:
     return Path(__file__).with_name("commands.yaml")
 
 
-def load_commands(path: Path) -> tuple[CommandDefinition, ...]:
+def load_catalog(path: Path) -> CommandCatalog:
+    data = _read_yaml_mapping(path)
+    _reject_unknown_fields(data, ALLOWED_TOP_LEVEL_FIELDS, "Configuration")
+    shell = _parse_shell(data)
+    entries = _parse_command_entries(data)
+    commands = tuple(
+        _parse_entry(entry, index) for index, entry in enumerate(entries, start=1)
+    )
+    return CommandCatalog(commands=commands, shell=shell)
+
+
+def _read_yaml_mapping(path: Path) -> dict[object, object]:
     try:
         with path.open(encoding="utf-8") as config_file:
             data = yaml.safe_load(config_file)
@@ -34,100 +48,72 @@ def load_commands(path: Path) -> tuple[CommandDefinition, ...]:
     except (UnicodeError, yaml.YAMLError) as error:
         raise ConfigurationError(f"Invalid YAML in {path}: {error}") from error
 
-    entries = data.get("commands") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise ConfigurationError(
+            "Configuration must contain a non-empty commands list."
+        )
+    return data
+
+
+def _reject_unknown_fields(
+    mapping: dict[object, object],
+    allowed_fields: set[str],
+    context: str,
+) -> None:
+    unknown_fields = mapping.keys() - allowed_fields
+    if unknown_fields:
+        names = ", ".join(str(field) for field in sorted(unknown_fields, key=str))
+        raise ConfigurationError(f"{context} has unknown fields: {names}")
+
+
+def _parse_shell(data: dict[object, object]) -> str:
+    if "shell" not in data:
+        return "auto"
+    shell = data["shell"]
+    if not isinstance(shell, str) or not shell.strip():
+        raise ConfigurationError("shell must be a non-empty string.")
+    return shell.strip()
+
+
+def _parse_command_entries(data: dict[object, object]) -> list[object]:
+    entries = data.get("commands")
     if not isinstance(entries, list) or not entries:
         raise ConfigurationError(
             "Configuration must contain a non-empty commands list."
         )
-
-    commands: list[CommandDefinition] = []
-    for index, entry in enumerate(entries, start=1):
-        if not isinstance(entry, dict):
-            raise ConfigurationError(f"Command #{index} must be a YAML object.")
-        command = _parse_command(entry, index)
-        commands.append(command)
-    return tuple(commands)
+    return entries
 
 
-def _parse_command(entry: dict[str, object], index: int) -> CommandDefinition:
-    allowed_fields = {"title", "description", "commands", "ignore_errors"}
-    unknown_fields = entry.keys() - allowed_fields
-    if unknown_fields:
-        unknown_field_names = ", ".join(
-            str(field) for field in sorted(unknown_fields, key=str)
-        )
-        raise ConfigurationError(
-            f"Command #{index} has unknown fields: {unknown_field_names}"
-        )
+def _parse_entry(entry: object, index: int) -> CommandDefinition:
+    if not isinstance(entry, dict):
+        raise ConfigurationError(f"Command #{index} must be a YAML object.")
+    _reject_unknown_fields(entry, ALLOWED_ENTRY_FIELDS, f"Command #{index}")
 
     title = entry.get("title")
     if not isinstance(title, str) or not title.strip():
         raise ConfigurationError(f"Command #{index} is missing fields: title")
 
-    description = entry.get("description", "")
-    if description is None:
-        description = ""
-    if not isinstance(description, str):
-        raise ConfigurationError(
-            f"description for command '{title}' must be a string."
-        )
-
-    ignore_errors = entry.get("ignore_errors", False)
-    if not isinstance(ignore_errors, bool):
-        raise ConfigurationError(
-            f"ignore_errors for command '{title}' must be a boolean."
-        )
-
-    commands = entry.get("commands")
-    if commands is None:
+    if "command" not in entry:
         if set(entry) != {"title"}:
             raise ConfigurationError(
                 f"Separator '{title}' must contain only a title."
             )
-        return CommandDefinition(
-            title=title,
-            description=description,
-            commands=(),
-            is_separator=True,
-        )
-    if not isinstance(commands, list) or not commands:
+        return CommandDefinition(title=title, is_separator=True)
+
+    description = _parse_description(entry.get("description", ""), title)
+    command = entry.get("command")
+    if not isinstance(command, str) or not command.strip():
         raise ConfigurationError(
-            f"commands for command '{title}' must be a non-empty list."
+            f"command for '{title}' must be a non-empty string."
         )
+    return CommandDefinition(title=title, description=description, command=command)
 
-    command_steps: list[CommandStep] = []
-    for command_index, command in enumerate(commands, start=1):
-        if isinstance(command, dict):
-            if set(command) != {"shell"}:
-                raise ConfigurationError(
-                    f"Shell command #{command_index} for '{title}' must contain "
-                    "only shell."
-                )
-            shell_command = command["shell"]
-            if not isinstance(shell_command, str) or not shell_command.strip():
-                raise ConfigurationError(
-                    f"shell for command #{command_index} for '{title}' must be "
-                    "a non-empty string."
-                )
-            command_steps.append(CommandStep(shell_command=shell_command))
-            continue
-        if not isinstance(command, list) or not command:
-            raise ConfigurationError(
-                f"Command #{command_index} for '{title}' must be a non-empty list."
-            )
-        if not all(isinstance(argument, str) for argument in command):
-            raise ConfigurationError(
-                f"Command #{command_index} for '{title}' must contain only strings."
-            )
-        if not command[0].strip():
-            raise ConfigurationError(
-                f"Command #{command_index} for '{title}' has an empty executable."
-            )
-        command_steps.append(CommandStep(argv=tuple(command)))
 
-    return CommandDefinition(
-        title=title,
-        description=description,
-        commands=tuple(command_steps),
-        ignore_errors=ignore_errors,
-    )
+def _parse_description(description: object, title: str) -> str:
+    if description is None:
+        return ""
+    if not isinstance(description, str):
+        raise ConfigurationError(
+            f"description for command '{title}' must be a string."
+        )
+    return description

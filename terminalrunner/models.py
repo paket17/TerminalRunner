@@ -2,29 +2,18 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class CommandStep:
-    """One direct or shell command in a launcher entry."""
+class CommandDefinition:
+    """A command or separator entry in the launcher catalog."""
 
-    argv: tuple[str, ...] = ()
-    shell_command: str | None = None
-
-    @property
-    def display_command(self) -> str:
-        return self.shell_command or " ".join(self.argv)
+    title: str
+    description: str = ""
+    command: str = ""
+    is_separator: bool = False
 
 
 @dataclass(frozen=True)
-class CommandDefinition:
-    """A command available from the launcher configuration."""
+class CommandCatalog:
+    """Loaded launcher configuration."""
 
-    title: str
-    description: str
-    commands: tuple[CommandStep, ...]
-    is_separator: bool = False
-    ignore_errors: bool = False
-
-    @property
-    def display_command(self) -> str:
-        if self.is_separator:
-            return ""
-        return "\n".join(command.display_command for command in self.commands)
+    commands: tuple[CommandDefinition, ...]
+    shell: str = "auto"

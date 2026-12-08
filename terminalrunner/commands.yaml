@@ -1,54 +1,34 @@
+shell: auto
+
 commands:
   - title: Test commands
 
   - title: Python version
     description: Prints the Python version.
-    commands:
-      - [py, --version]
+    command: py --version
 
   - title: Windows shell example
-    description: Runs only in Windows cmd.exe and expands the current user name.
-    commands:
-      - shell: 'echo Windows user: %USERNAME%'
+    description: Runs in Windows cmd.exe and expands the current user name.
+    command: 'echo Windows user: %USERNAME%'
 
   - title: Linux shell example
-    description: Runs only in Linux /bin/sh and expands the current user name.
-    commands:
-      - shell: 'echo Linux user: $USER'
+    description: Runs in Linux /bin/sh and expands the current user name.
+    command: 'echo Linux user: $USER'
 
-  - title: PowerShell cmdlet example
-    description: Runs PowerShell commands directly via powershell / pwsh.
-    commands:
-      - [powershell, -NoProfile, -Command, 'Write-Host "PowerShell user: $env:USERNAME"']
+  - title: PowerShell example
+    description: Runs a PowerShell command explicitly (or set shell to pwsh at the top).
+    command: 'pwsh -NoProfile -Command "Write-Host ''PowerShell user:'' $env:USERNAME"'
 
-  - title: Multi-step shell
-    description: Runs multiple shell commands in order.
-    commands:
-      - shell: 'echo First step'
-      - shell: 'echo Second step'
+  - title: Chained commands
+    description: Uses YAML folded scalar (>) to combine steps with &&.
+    command: >
+      echo Step A &&
+      echo Step B
 
-  - title: Multiline folded shell
-    description: Uses YAML folded scalar (>) to split long command lines.
-    commands:
-      - shell: >
-          echo Step A &&
-          echo Step B
-
-  - title: Run sequential commands
-    description: Runs two processes in order.
-    commands:
-      - [py, -c, 'print("First step")']
-      - [py, -c, 'print("Second step")']
-
-  - title: Sequential with ignore_errors
-    description: Runs all steps even if a previous step fails.
-    ignore_errors: true
-    commands:
-      - [py, -c, 'raise SystemExit(1)']
-      - [py, -c, 'print("Executed despite previous failure")']
+  - title: Quotes and symbols
+    description: Prints text with quotes, colons, and hashes without YAML issues.
+    command: 'py -c "print(''Status: ok #1'')"'
 
   - title: Expected failure
-    description: Exits with code 1 to verify failure reporting.
-    commands:
-      - [py, -c, 'raise SystemExit(1)']
-
+    description: Exits with code 1 to verify failure and exit code reporting.
+    command: 'py -c "raise SystemExit(1)"'

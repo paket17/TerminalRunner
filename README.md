@@ -31,7 +31,7 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 1. Launch `terminalrunner`.
 2. Select a command using arrow keys, `Tab`, `Shift+Tab`, or the mouse.
 3. Press `Enter` or click the command button to run it.
-4. The application temporarily yields the screen to the terminal and returns once the command finishes. The status bar displays the result and execution duration; the command's output remains in the terminal.
+4. The application temporarily yields the screen to the terminal and returns once the command finishes. The status bar displays the result and execution duration; the command's output (including any launch error) remains in the terminal.
 
 ### Keybindings
 
@@ -40,10 +40,10 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 | `Enter` | Run selected command |
 | `F1` | Open or close the command details popup |
 | `Esc` | Close the command details popup |
-| `Ctrl+D` | Open an interactive terminal shell |
+| `Ctrl+D` | Open an interactive terminal in the configured shell |
 | `Ctrl+Q` | Quit application |
 
-`Ctrl+D` opens a separate interactive shell. In PowerShell and Linux `/bin/sh`, press `Ctrl+D` or type `exit` to return to TerminalRunner. If PowerShell 7 (`pwsh`) is unavailable on Windows, `cmd.exe` is launched; use `exit` to return.
+`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`). In `pwsh`, `powershell`, and POSIX shells, press `Ctrl+D` or type `exit` to return to TerminalRunner; in `cmd.exe`, type `exit`.
 
 In the `F1` info view, the command list is replaced with full details, while the bottom pane displaying the description and command remains visible.
 
@@ -53,124 +53,62 @@ Create a `commands.yaml` in the current working directory, specify it via `TERMI
 
 ### Catalog Format
 
-The catalog contains a non-empty `commands` list. Each entry may only include the following fields:
+Top-level fields:
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `shell` | No | Shell used to run commands and `Ctrl+D`. Defaults to `auto` (`cmd.exe` on Windows, `$SHELL` or `/bin/sh` on Linux/macOS). Can be set to `pwsh`, `powershell`, `cmd`, `bash`, `zsh`, `sh`, or a custom shell path. |
+| `commands` | Yes | Non-empty list of command entries and separators. |
+
+Each entry in `commands` may only include the following fields:
 
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `title` | Yes | Title displayed in the command list. |
 | `description` | No | Explanation of the command. Displayed in the UI and opened in full via `F1`. Defaults to an empty string. |
-| `commands` | Yes, except for separators | Non-empty list of commands. Each command is a non-empty list of strings: the program name followed by its arguments. |
-| `ignore_errors` | No | Continue executing all commands in the list even if individual steps fail. Defaults to `false`. |
+| `command` | Yes, except for separators | Non-empty shell command string executed in the configured `shell`. |
 
-Sequential execution example:
+Example catalog:
 
 ```yaml
+shell: auto
+
 commands:
   # Entries containing only `title` create separators in the list and cannot be run
   - title: Checks
 
   - title: Check Project
-    description: Runs checks in sequence and stops at the first failure.
-    commands:
-      - [ruff, check, .]
-      - [mypy]
-      - [python3, -m, unittest, discover, -v]
+    description: Runs linter, type checker, and tests in sequence.
+    command: >
+      ruff check . &&
+      mypy &&
+      python3 -m unittest discover -v
 ```
 
-An entry containing only a `title` creates a non-executable separator. Unknown fields and separators with extra fields are rejected. For arguments that resemble YAML literals (`true`, `null`, `001`, dates), wrap them in quotes to ensure they are passed as strings.
+An entry containing only a `title` creates a non-executable separator. Unknown fields and separators with extra fields are rejected.
 
-### Command Execution and Security
+### Writing Quotes, Special Characters, and Multiline Commands
 
-The catalog is not interpreted in its entirety as shell script. By default, each command is passed to the operating system as a prepared argument list: arguments containing spaces stay intact as a single string `[tool, "Hello world"]`, and literal quotes are passed as part of the string `[tool, '"exact value"']`.
+TerminalRunner passes `command` straight to the configured shell without stripping or rejecting shell operators (`&&`, `|`, `>`, `%VAR%`, `$VAR`). Only standard YAML syntax rules apply:
 
-#### Step Types in `commands`
-
-1. **Direct Executable Invocations (`.exe` / binaries):**
-   ```yaml
-   - [py, --version]
-   - [git, status]
-   ```
-   The program is launched directly by the operating system without an intermediate shell interpreter (no `cmd.exe` or `/bin/sh`). Arguments undergo no shell interpretation.
-
-2. **PowerShell Scripts (`.ps1`):**
-   ```yaml
-   - [./deploy.ps1, -Environment, prod]
-   ```
-   On Windows, files with the `.ps1` extension are automatically executed via `powershell.exe -NoProfile -File ...`.
-
-3. **Windows Batch Files (`.bat`, `.cmd`):**
-   ```yaml
-   - [build.bat, --release]
-   ```
-   Automatically executed via `cmd.exe /d /s /c call ...`, since Windows does not run batch files directly as native binaries. For batch file arguments, CMD metacharacters (`&`, `|`, `<`, `>`, `(`, `)`, `^`, `%`, `!`, `"`) are disallowed for security reasons.
-
-4. **Shell Commands (`shell:`):**
-   ```yaml
-   - shell: 'echo Windows user: %USERNAME%'
-   - shell: 'echo Linux user: $USER'
-   ```
-   Executed via the system shell: on Windows via `cmd.exe /d /s /c "..."`, on Linux via `/bin/sh -c "..."`. Use `shell:` when you need:
-   - Built-in shell commands (`echo`, `dir`, `copy`, `cd` — which do not have `.exe` files);
-   - Environment variables (`%VAR%` on Windows, `$VAR` on Linux);
-   - Pipes (`|`), redirections (`>`, `<`), and chaining operators (`&&`, `&`).
-
-#### Running PowerShell Cmdlets and Commands
-
-Because the `shell:` directive on Windows uses `cmd.exe`, PowerShell cmdlets and syntax (such as `throw`, `Write-Host`, `Get-ChildItem`) will not work inside `shell:`. To invoke PowerShell, launch it directly as an argument list:
-```yaml
-- [powershell, -NoProfile, -Command, 'Write-Host "Hello from PowerShell"']
-# or via PowerShell 7 (pwsh):
-- [pwsh, -NoProfile, -Command, 'throw "Error"']
-```
-
-#### Multiline Commands
-
-1. **Recommended Approach — Separate steps in `commands`:**
-   Split the sequence into multiple items under `commands:`. Each step runs independently, output is streamed sequentially to the terminal, and each exit code is tracked:
-   ```yaml
-   commands:
-     - shell: 'echo Step 1'
-     - shell: 'echo Step 2'
-   ```
-
-2. **Joining long lines using the YAML folded scalar (`>`):**
-   If you need to write a long shell command across multiple lines in the configuration file:
-   ```yaml
-   commands:
-     - shell: >
-         git fetch origin &&
-         git checkout main &&
-         git pull --rebase
-   ```
-   The `>` symbol folds newlines into spaces, forming a single valid command for `cmd.exe` or `/bin/sh`.
-
-3. **Multiline PowerShell block via `|`:**
-   ```yaml
-   commands:
-     - [pwsh, -NoProfile, -Command, |
-         $user = $env:USERNAME
-         Write-Host "Current user: $user"
-       ]
-   ```
-
-#### Execution Order and `ignore_errors`
-
-Commands execute sequentially and stop immediately after the first error. If you need to run all steps regardless of intermediate failures, set `ignore_errors: true`:
-
-```yaml
-- title: Build and Checks
-  description: Runs all checks even if the linter finds errors.
-  ignore_errors: true
-  commands:
-    - [ruff, check, .]
-    - [mypy]
-    - [python, -m, unittest, discover]
-```
-
-When `ignore_errors: true`:
-- All steps in `commands` will be executed to completion;
-- If at least one step fails, the final status in TerminalRunner will show **❌** with the exit code of the first failing command;
-- Cancelling with `Ctrl+C` still aborts the entire process immediately.
+- Simple commands need no extra quotes: `command: py --version`.
+- If a command starts with a YAML indicator (`"`, `'`, `[`, `{`, `&`, `%`, `*`, etc.) or contains `: ` or ` #`, wrap it in single quotes `'...'` (double internal single quotes as `''`):
+  ```yaml
+  command: '"C:\Program Files\Git\bin\git.exe" status'
+  command: 'py -c "print(''Status: ok #1'')"'
+  ```
+- For multiline scripts in `pwsh` or `bash`/`sh`, use YAML literal block scalar `|-` (no quote escaping needed):
+  ```yaml
+  command: |-
+    $user = $env:USERNAME
+    Write-Host "User: '$user'"
+  ```
+- For `cmd.exe`, use YAML folded scalar `>` with `&&` so lines fold into one command line (`cmd.exe /c` stops at internal newlines):
+  ```yaml
+  command: >
+    git fetch origin &&
+    git pull --rebase
+  ```
 
 ## Building the Windows EXE
 

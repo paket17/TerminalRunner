@@ -5,13 +5,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from terminalrunner.app import CommandInfoPanel, TerminalRunnerApp
-from terminalrunner.models import CommandDefinition, CommandStep
-from terminalrunner.runner import CommandResult
 from textual.command import CommandPalette
 from textual.events import MouseScrollDown
 from textual.widgets import Button
 
+from terminalrunner.app import CommandInfoPanel, TerminalRunnerApp
+from terminalrunner.models import CommandDefinition
+from terminalrunner.runner import CommandResult
 
 CATALOG_PATH = Path(__file__).parents[1] / "terminalrunner" / "commands.yaml"
 
@@ -30,15 +30,12 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
         self.tempdir.cleanup()
 
     async def test_loads_the_configured_command_catalog(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             self.assertTrue(app.commands)
             self.assertEqual(app.title, "TerminalRunner")
-            self.assertEqual(
-                app.query_one("#status-message").render(), "  "
-            )
+            self.assertEqual(app.query_one("#status-message").render(), "  ")
             self.assertTrue(app.query_one("#command-1").has_class("is-selected"))
             self.assertEqual(
                 app.query_one("#command-1", Button).tooltip, app.commands[1].title
@@ -57,16 +54,15 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 app.query_one("#command-summary-command").render(),
-                app.commands[2].display_command,
+                app.commands[2].command,
             )
             self.assertEqual(
                 app.query_one("#command-summary-command").tooltip,
-                app.commands[2].display_command,
+                app.commands[2].command,
             )
 
     async def test_commands_fill_columns_from_top_to_bottom(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path, self.state_path)
+        app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
 
         async with app.run_test(size=(80, 10)) as pilot:
             await pilot.pause()
@@ -131,12 +127,10 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
         config_path.write_text(
             """commands:
   - title: First command
-    commands:
-      - [echo, first]
+    command: echo first
   - title: Tools
   - title: Second command
-    commands:
-      - [echo, second]
+    command: echo second
 """,
             encoding="utf-8",
         )
@@ -150,9 +144,8 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.selected_index, 2)
 
     async def test_restores_theme(self) -> None:
-        config_path = CATALOG_PATH
         state_path = self.state_path
-        first_app = TerminalRunnerApp(config_path, state_path)
+        first_app = TerminalRunnerApp(CATALOG_PATH, state_path)
         theme = next(
             name for name in first_app.available_themes if name != first_app.theme
         )
@@ -160,7 +153,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
         async with first_app.run_test():
             first_app.theme = theme
 
-        second_app = TerminalRunnerApp(config_path, state_path)
+        second_app = TerminalRunnerApp(CATALOG_PATH, state_path)
         async with second_app.run_test():
             self.assertEqual(second_app.theme, theme)
 
@@ -218,8 +211,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.focused, app.query_one("#command-info-close", Button))
 
     async def test_left_and_right_switch_columns(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path, self.state_path)
+        app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
 
         async with app.run_test(size=(80, 10)) as pilot:
             await pilot.pause()
@@ -238,11 +230,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             command_rows = app.command_rows
             app.commands = tuple(
-                CommandDefinition(
-                    title=f"Command {index}",
-                    description="",
-                    commands=(CommandStep(argv=("echo",)),),
-                )
+                CommandDefinition(title=f"Command {index}", command="echo")
                 for index in range(command_rows * 3)
             )
             app.selected_index = 1
@@ -287,8 +275,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             app.commands = tuple(
                 CommandDefinition(
                     title=f"Command {index}",
-                    description="",
-                    commands=(CommandStep(argv=("echo",)),),
+                    command="echo",
                     is_separator=index == command_rows + 1,
                 )
                 for index in range(command_rows * 3)
@@ -310,8 +297,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             app.commands = tuple(
                 CommandDefinition(
                     title=f"Command {index}",
-                    description="",
-                    commands=(CommandStep(argv=("echo",)),),
+                    command="echo",
                     is_separator=command_rows <= index < command_rows * 2,
                 )
                 for index in range(command_rows * 3)
@@ -324,53 +310,48 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(app.selected_index, command_rows * 2 + 1)
 
-    def test_marks_command_failure(self) -> None:
-        app = TerminalRunnerApp()
-        app._set_status = Mock()
-
-        app._finish_command(
-            CommandResult(exit_code=1),
-            datetime(2026, 8, 14, 9, 30),
-            datetime(2026, 8, 14, 9, 31),
-            "Full command description.",
-        )
-
-        app._set_status.assert_called_once_with(
-            "🕒 09:31:00\n❌ View command output in the terminal.",
-            "Started 09:30:00 | Finished 09:31:00 | Duration 0:01:00",
-            "status-error",
-        )
-
-    def test_marks_command_success_with_title(self) -> None:
-        app = TerminalRunnerApp()
-        app._set_status = Mock()
-
-        app._finish_command(
-            CommandResult(exit_code=0),
-            datetime(2026, 8, 14, 9, 30),
-            datetime(2026, 8, 14, 9, 31),
-            "Full command description.",
-            title="Build Project",
-        )
-
-        app._set_status.assert_called_once_with(
-            "🕒 09:31:00\n✅ Build Project: View command output in the terminal.",
-            "Started 09:30:00 | Finished 09:31:00 | Duration 0:01:00",
-            "status-success",
-        )
-
-    async def test_marks_title_after_command_failure(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+    async def test_marks_command_failure_in_status(self) -> None:
+        app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
 
         async with app.run_test():
-            app._finish_command(CommandResult(exit_code=1))
+            app._finish_command(
+                CommandResult(exit_code=2),
+                datetime(2026, 8, 14, 9, 30),
+                datetime(2026, 8, 14, 9, 31),
+                "Full command description.",
+                title="Build Project",
+            )
 
+            self.assertEqual(
+                str(app.query_one("#status-message").render()),
+                "❌ Build Project: View command output in the terminal.",
+            )
+            self.assertEqual(str(app.query_one("#status-time").render()), "🕒 09:31:00")
             self.assertEqual(app.title, "❌ TerminalRunner")
 
+    async def test_marks_launch_error_and_success_in_status(self) -> None:
+        app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
+
+        async with app.run_test():
+            app._finish_command(
+                CommandResult(error="Unable to start 'bad': not found"),
+                title="Broken",
+            )
+            self.assertEqual(
+                str(app.query_one("#status-message").render()),
+                "❌ Broken: View command output in the terminal.",
+            )
+            self.assertEqual(app.title, "❌ TerminalRunner")
+
+            app._finish_command(CommandResult(exit_code=0), title="Ok")
+            self.assertEqual(
+                str(app.query_one("#status-message").render()),
+                "✅ Ok: View command output in the terminal.",
+            )
+            self.assertEqual(app.title, "✅ TerminalRunner")
+
     async def test_f1_shows_selected_command_information(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             await pilot.press("f1")
@@ -385,12 +366,11 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 panel.query_one("#command-info-command").render(),
-                app.commands[1].display_command,
+                app.commands[1].command,
             )
 
     async def test_command_information_closes_from_its_button(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             await pilot.press("f1")
@@ -401,8 +381,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.query_one(CommandInfoPanel).display)
 
     async def test_command_information_closes_with_escape(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             await pilot.press("f1")
@@ -459,8 +438,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_command_information_replaces_command_list_and_keeps_summary(
         self,
     ) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             await pilot.press("f1")
@@ -472,8 +450,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(panel.region.bottom, summary.region.y)
 
     async def test_command_opens_a_terminal_and_returns_to_the_interface(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         def run_command(_: CommandDefinition) -> CommandResult:
             self.assertEqual(app.title, "⠋ TerminalRunner")
@@ -530,8 +507,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
         app.executor.open_terminal.assert_called_once_with()
 
     async def test_clicking_background_restores_command_navigation(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             await pilot.click(".panel-title")
@@ -540,8 +516,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.selected_index, 2)
 
     async def test_tab_cycles_only_through_commands(self) -> None:
-        config_path = CATALOG_PATH
-        app = TerminalRunnerApp(config_path)
+        app = TerminalRunnerApp(CATALOG_PATH)
 
         async with app.run_test() as pilot:
             await pilot.press("tab")

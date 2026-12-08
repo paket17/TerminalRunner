@@ -11,6 +11,13 @@ Screen, #command-list, #command-info {
     scrollbar-size: 1 1;
 }
 
+#configuration-error {
+    height: 1fr;
+    padding: 1 2;
+    color: $error;
+    text-wrap: wrap;
+}
+
 #body {
     height: 1fr;
     padding: 1;
@@ -203,6 +210,7 @@ Screen, #command-list, #command-info {
 #status-line {
     height: 1;
 }
+
 Footer {
     color: $text-muted;
     background: $surface-darken-1;
