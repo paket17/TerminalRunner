@@ -49,6 +49,8 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 
 In the `F1` info view, the command list is replaced with full details, while the bottom pane displaying the description and command remains visible.
 
+In the `F2` configuration editor, if `commands.yaml` does not exist yet, an example configuration is created automatically; exiting with unsaved changes asks for confirmation.
+
 ## Custom Commands
 
 Create a `commands.yaml` in the current working directory, specify it via `TERMINALRUNNER_CONFIG`, or edit `commands.yaml` located next to the EXE. The bundled catalog contains test and platform examples and is intended only as a structural reference.

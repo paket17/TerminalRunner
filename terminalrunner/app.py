@@ -19,12 +19,14 @@ from textual.events import (
     MouseScrollUp,
     Resize,
 )
+from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Footer, Static, TextArea
 
 from .config import (
     ConfigurationError,
     default_config_path,
+    example_config_text,
     load_catalog,
     parse_catalog_text,
     save_config_text,
@@ -102,12 +104,16 @@ class ConfigEditorPanel(Vertical):
                 )
 
     def load_text(self, path: Path, text: str) -> None:
-        self._saved_text = text
+        editor = self.query_one("#config-editor-input", TextArea)
         self.query_one("#config-editor-path", Static).update(str(path))
-        self.query_one("#config-editor-input", TextArea).load_text(text)
+        editor.load_text(text)
+        self._saved_text = editor.text
 
     def editor_text(self) -> str:
         return self.query_one("#config-editor-input", TextArea).text
+
+    def is_dirty(self) -> bool:
+        return self.editor_text() != self._saved_text
 
     def mark_saved(self, text: str) -> None:
         self._saved_text = text
@@ -122,6 +128,33 @@ class ConfigEditorPanel(Vertical):
         elif event.button.id == "config-editor-close":
             event.stop()
             self.on_close()
+
+
+class ConfirmDiscardDialog(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("escape", "dismiss(False)", show=False),
+        Binding("left", "app.focus_previous", show=False),
+        Binding("right", "app.focus_next", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-dialog"):
+            yield Static("Discard unsaved changes?", id="confirm-dialog-title")
+            yield Static(
+                "You have unsaved changes. Exit without saving?",
+                id="confirm-dialog-message",
+            )
+            with Horizontal(id="confirm-dialog-buttons"):
+                yield Button(
+                    "Exit without saving", id="confirm-discard", classes="editor-button"
+                )
+                yield Button("Cancel", id="confirm-cancel", classes="editor-button")
+
+    def on_mount(self) -> None:
+        self.query_one("#confirm-cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "confirm-discard")
 
 
 class CommandGrid(Horizontal):
@@ -196,7 +229,13 @@ class TerminalRunnerApp(App[None]):
         try:
             catalog = load_catalog(self.config_path)
         except ConfigurationError as error:
-            self.configuration_error = str(error)
+            if isinstance(error.__cause__, FileNotFoundError):
+                self.configuration_error = (
+                    f"Configuration file not found: {self.config_path}\n\n"
+                    "Press F2 to create an example configuration."
+                )
+            else:
+                self.configuration_error = str(error)
             return
         self.commands = catalog.commands
         self.executor.shell = catalog.shell
@@ -245,8 +284,10 @@ class TerminalRunnerApp(App[None]):
     def check_action(
         self, action: str, parameters: tuple[object, ...]
     ) -> bool | None:
+        if action == "toggle_config_editor":
+            return len(self.screen_stack) == 1
         if action == "save_config":
-            return self._config_editor_is_open()
+            return len(self.screen_stack) == 1 and self._config_editor_is_open()
         if action == "close_active_panel":
             return len(self.screen_stack) == 1 and self._panel_is_open()
         if action == "show_command":
@@ -367,7 +408,7 @@ class TerminalRunnerApp(App[None]):
         self.query_one(CommandInfoPanel).display = False
         self._focus_selected_button()
 
-    def action_toggle_config_editor(self) -> None:
+    async def action_toggle_config_editor(self) -> None:
         if self._config_editor_is_open():
             self.action_close_config_editor()
             return
@@ -381,22 +422,64 @@ class TerminalRunnerApp(App[None]):
         self.query_one("#command-summary").display = False
         self.query_one("#status-bar").display = True
         panel = self.query_one(ConfigEditorPanel)
+        self._set_status("  ")
         try:
-            content = self.config_path.read_text(encoding="utf-8")
-            self._editor_has_read_error = False
-            self._set_status("  ")
-        except (OSError, UnicodeError) as error:
+            content = await self._load_or_create_config()
+        except (OSError, UnicodeError, ConfigurationError) as error:
             content = ""
             self._editor_has_read_error = True
             message = f"Unable to read configuration {self.config_path}: {error}"
             self._set_status(
                 f"❌ {message}", tooltip=message, status_class="status-error"
             )
+        else:
+            self._editor_has_read_error = False
         panel.load_text(self.config_path, content)
         panel.display = True
         panel.query_one("#config-editor-input", TextArea).focus()
 
+    async def _load_or_create_config(self) -> str:
+        try:
+            return self.config_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            content = example_config_text()
+            catalog = parse_catalog_text(content, source=self.config_path)
+            save_config_text(self.config_path, content)
+            await self._apply_catalog(catalog)
+            self._set_status(
+                "✅ Created example config", status_class="status-success"
+            )
+            self._saved_status = self._capture_status()
+            return content
+
     def action_close_config_editor(self) -> None:
+        if not self._config_editor_is_open():
+            return
+        if self.query_one(ConfigEditorPanel).is_dirty():
+            self._confirm_discard(self._close_config_editor)
+            return
+        self._close_config_editor()
+
+    async def action_quit(self) -> None:
+        if (
+            len(self.screen_stack) == 1
+            and self._config_editor_is_open()
+            and self.query_one(ConfigEditorPanel).is_dirty()
+        ):
+            self._confirm_discard(self.exit)
+            return
+        await super().action_quit()
+
+    def _confirm_discard(self, on_discard: Callable[[], object]) -> None:
+        def handle(discard: bool | None) -> None:
+            if discard:
+                on_discard()
+            elif self._config_editor_is_open():
+                self.query_one("#config-editor-input", TextArea).focus()
+
+        self.push_screen(ConfirmDiscardDialog(), handle)
+
+    def _close_config_editor(self) -> None:
         if not self._config_editor_is_open():
             return
         self.query_one("#body").remove_class("is-editing")
@@ -706,7 +789,11 @@ class TerminalRunnerApp(App[None]):
             return
         if dirty:
             self._set_status("Unsaved changes")
-        elif not self._editor_has_read_error:
+        elif (
+            not self._editor_has_read_error
+            and str(self.query_one("#status-message", Static).render())
+            == "Unsaved changes"
+        ):
             self._set_status("  ")
 
     def _capture_status(self) -> tuple[str, str, str | None, str | None]:

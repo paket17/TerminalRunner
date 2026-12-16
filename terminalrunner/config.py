@@ -9,6 +9,7 @@ from .models import CommandCatalog, CommandDefinition
 
 ALLOWED_TOP_LEVEL_FIELDS = {"shell", "commands"}
 ALLOWED_ENTRY_FIELDS = {"title", "description", "command"}
+BUNDLED_CONFIG_PATH = Path(__file__).with_name("commands.yaml")
 
 
 class ConfigurationError(ValueError):
@@ -24,7 +25,11 @@ def default_config_path() -> Path:
     current_directory_config = Path.cwd() / "commands.yaml"
     if current_directory_config.is_file():
         return current_directory_config
-    return Path(__file__).with_name("commands.yaml")
+    return BUNDLED_CONFIG_PATH
+
+
+def example_config_text() -> str:
+    return BUNDLED_CONFIG_PATH.read_text(encoding="utf-8")
 
 
 def load_catalog(path: Path) -> CommandCatalog:

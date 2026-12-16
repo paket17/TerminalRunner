@@ -9,7 +9,12 @@ from textual.command import CommandPalette
 from textual.events import MouseScrollDown
 from textual.widgets import Button, TextArea
 
-from terminalrunner.app import CommandInfoPanel, ConfigEditorPanel, TerminalRunnerApp
+from terminalrunner.app import (
+    CommandInfoPanel,
+    ConfigEditorPanel,
+    ConfirmDiscardDialog,
+    TerminalRunnerApp,
+)
 from terminalrunner.models import CommandDefinition
 from terminalrunner.runner import CommandResult
 
@@ -695,6 +700,8 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([cmd.title for cmd in app.commands], ["First"])
 
             await pilot.press("escape")
+            self.assertIsInstance(app.screen, ConfirmDiscardDialog)
+            await pilot.click("#confirm-discard")
             self.assertEqual(str(app.query_one("#status-message").render()), "  ")
 
     async def test_f2_recovers_from_broken_startup_configuration(self) -> None:
@@ -738,3 +745,107 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(app.query_one(ConfigEditorPanel).display)
             self.assertIs(app.focused, editor)
+
+    async def test_f2_creates_example_config_when_missing(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            self.assertIsNotNone(app.configuration_error)
+            self.assertIn(
+                "Press F2 to create an example configuration.",
+                str(app.query_one("#configuration-error").render()),
+            )
+            self.assertFalse(config_path.exists())
+
+            await pilot.press("f2")
+            await pilot.pause()
+
+            self.assertTrue(config_path.is_file())
+            self.assertEqual(
+                config_path.read_text(encoding="utf-8"),
+                CATALOG_PATH.read_text(encoding="utf-8"),
+            )
+            self.assertIsNone(app.configuration_error)
+            panel = app.query_one(ConfigEditorPanel)
+            self.assertTrue(panel.display)
+            self.assertFalse(panel.is_dirty())
+            self.assertEqual(
+                str(app.query_one("#status-message").render()),
+                "✅ Created example config",
+            )
+
+            await pilot.press("escape")
+            self.assertFalse(panel.display)
+            self.assertTrue(app.query_one("#command-list").display)
+            self.assertGreater(len(app.commands), 0)
+
+    async def test_closing_dirty_config_editor_prompts_and_can_cancel(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        initial_yaml = "commands:\n  - title: Hello\n    command: echo hello\n"
+        config_path.write_text(initial_yaml, encoding="utf-8")
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            panel = app.query_one(ConfigEditorPanel)
+            editor = panel.query_one("#config-editor-input", TextArea)
+            editor.load_text(
+                "commands:\n  - title: Changed\n    command: echo changed\n"
+            )
+
+            await pilot.press("escape")
+            self.assertIsInstance(app.screen, ConfirmDiscardDialog)
+
+            await pilot.press("escape")
+            self.assertNotIsInstance(app.screen, ConfirmDiscardDialog)
+            self.assertTrue(panel.display)
+            self.assertIs(app.focused, editor)
+
+            await pilot.press("f2")
+            self.assertIsInstance(app.screen, ConfirmDiscardDialog)
+            await pilot.click("#confirm-cancel")
+            self.assertTrue(panel.display)
+            self.assertIs(app.focused, editor)
+
+    async def test_closing_dirty_config_editor_discards_on_confirm(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        initial_yaml = "commands:\n  - title: Hello\n    command: echo hello\n"
+        config_path.write_text(initial_yaml, encoding="utf-8")
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            panel = app.query_one(ConfigEditorPanel)
+            panel.query_one("#config-editor-input", TextArea).load_text(
+                "commands:\n  - title: Changed\n    command: echo changed\n"
+            )
+
+            await pilot.click("#config-editor-close")
+            self.assertIsInstance(app.screen, ConfirmDiscardDialog)
+            await pilot.click("#confirm-discard")
+
+            self.assertFalse(panel.display)
+            self.assertEqual(config_path.read_text(encoding="utf-8"), initial_yaml)
+            self.assertEqual([cmd.title for cmd in app.commands], ["Hello"])
+
+    async def test_quitting_dirty_config_editor_prompts_confirmation(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: Hello\n    command: echo hello\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("f2")
+            panel = app.query_one(ConfigEditorPanel)
+            panel.query_one("#config-editor-input", TextArea).load_text(
+                "commands:\n  - title: Changed\n    command: echo changed\n"
+            )
+
+            await pilot.press("ctrl+q")
+            self.assertIsInstance(app.screen, ConfirmDiscardDialog)
+            await pilot.click("#confirm-cancel")
+            self.assertTrue(panel.display)
+            self.assertIsNone(app.return_code)

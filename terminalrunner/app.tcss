@@ -223,6 +223,38 @@ Screen, #command-list, #command-info, #config-editor-input {
     text-overflow: ellipsis;
 }
 
+ConfirmDiscardDialog {
+    align: center middle;
+    background: $background 60%;
+}
+
+#confirm-dialog {
+    width: 54;
+    max-width: 90%;
+    height: auto;
+    padding: 1 2;
+    border: round $primary;
+    background: $surface;
+}
+
+#confirm-dialog-title {
+    color: $text;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#confirm-dialog-message {
+    color: $text;
+    text-wrap: wrap;
+    margin-bottom: 1;
+}
+
+#confirm-dialog-buttons {
+    width: 100%;
+    height: 1;
+    align-horizontal: right;
+}
+
 #status-bar {
     height: auto;
     min-height: 2;
