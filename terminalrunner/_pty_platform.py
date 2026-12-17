@@ -62,7 +62,10 @@ class _PosixPtyProcess:
 
     @classmethod
     def spawn(
-        cls, argv: list[str], dimensions: tuple[int, int] = (24, 80)
+        cls,
+        argv: list[str],
+        dimensions: tuple[int, int] = (24, 80),
+        cwd: str | None = None,
     ) -> _PosixPtyProcess:
         import pty
         import subprocess
@@ -76,6 +79,7 @@ class _PosixPtyProcess:
                 stdin=slave_fd,
                 stdout=slave_fd,
                 stderr=slave_fd,
+                cwd=cwd,
                 start_new_session=True,
                 close_fds=True,
             )
@@ -140,14 +144,16 @@ class _PosixPtyProcess:
 
 
 def spawn_pty_process(
-    argv: list[str], dimensions: tuple[int, int] = (24, 80)
+    argv: list[str],
+    dimensions: tuple[int, int] = (24, 80),
+    cwd: str | None = None,
 ) -> PtyProcessProtocol:
     """Spawn a command in a cross-platform pseudo-terminal."""
     if sys.platform == "win32":
         from winpty import PtyProcess as WinPtyProcess  # type: ignore[import-untyped]
 
-        return WinPtyProcess.spawn(argv, dimensions=dimensions)  # type: ignore[no-any-return]
-    return _PosixPtyProcess.spawn(argv, dimensions=dimensions)
+        return WinPtyProcess.spawn(argv, cwd=cwd, dimensions=dimensions)  # type: ignore[no-any-return]
+    return _PosixPtyProcess.spawn(argv, dimensions=dimensions, cwd=cwd)
 
 
 def terminal_dimensions() -> tuple[int, int]:
@@ -166,6 +172,31 @@ def write_host_stdout(text: str) -> None:
         sys.stdout.flush()
     except OSError:
         pass
+
+
+def close_pty_process(proc: PtyProcessProtocol) -> None:
+    """Close a PTY process and its underlying transport even if marked closed."""
+    try:
+        proc.close()
+    except OSError:
+        pass
+    # pywinpty's isalive() sets closed=True once the child exits, which makes
+    # PtyProcess.close() a no-op and leaves the reader socket open when a
+    # detached descendant (e.g. VS Code) inherited the ConPTY handle.
+    pty_obj = getattr(proc, "pty", None)
+    cancel_io = getattr(pty_obj, "cancel_io", None)
+    if callable(cancel_io):
+        try:
+            cancel_io()
+        except Exception:
+            pass
+    for attr in ("fileobj", "_server"):
+        handle = getattr(proc, attr, None)
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
 
 
 def reset_host_terminal() -> None:

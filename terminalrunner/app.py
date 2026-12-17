@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import sys
 from threading import Event, Thread
+from typing import Literal
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -15,6 +16,7 @@ from textual.events import (
     Click,
     DescendantFocus,
     Enter,
+    Key,
     MouseScrollDown,
     MouseScrollUp,
     Resize,
@@ -22,7 +24,7 @@ from textual.events import (
 from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Button, Footer, OptionList, Static, TextArea
+from textual.widgets import Button, Footer, Input, OptionList, Static, TextArea
 from textual.widgets._footer import FooterKey
 from textual.widgets.option_list import Option
 
@@ -54,6 +56,18 @@ class CommandInfoPanel(Vertical):
             yield Static("", id="command-info-description")
             yield Static("Command", classes="info-label")
             yield Static("", id="command-info-command")
+            yield Static(
+                "Confirmation",
+                id="command-info-confirm-label",
+                classes="info-label",
+            )
+            yield Static("", id="command-info-confirm")
+            yield Static(
+                "Default mode",
+                id="command-info-background-label",
+                classes="info-label",
+            )
+            yield Static("", id="command-info-background")
             yield Button("Close", id="command-info-close", classes="close-button")
 
     def show_command(self, command: CommandDefinition) -> None:
@@ -62,6 +76,18 @@ class CommandInfoPanel(Vertical):
             command.description
         )
         self.query_one("#command-info-command", Static).update(command.command)
+        confirm_label = self.query_one("#command-info-confirm-label", Static)
+        confirm_value = self.query_one("#command-info-confirm", Static)
+        confirm_label.display = command.confirm
+        confirm_value.display = command.confirm
+        if command.confirm:
+            confirm_value.update("Required before running")
+        bg_label = self.query_one("#command-info-background-label", Static)
+        bg_value = self.query_one("#command-info-background", Static)
+        bg_label.display = command.background
+        bg_value.display = command.background
+        if command.background:
+            bg_value.update("Runs in background")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "command-info-close":
@@ -200,6 +226,91 @@ class ConfirmQuitDialog(ConfirmDialog):
         )
 
 
+class ConfirmCommandDialog(ConfirmDialog):
+    def __init__(
+        self,
+        command: CommandDefinition,
+        working_directory: Path | None = None,
+    ) -> None:
+        details = command.command
+        if working_directory is not None:
+            details = f"{details}\n\nWorking directory: {working_directory}"
+        super().__init__(
+            title=f"Run '{command.title}'?",
+            message=details,
+            confirm_label="Run",
+            confirm_id="confirm-run",
+        )
+
+
+WorkingDirResult = tuple[Literal["set", "reset"], Path | None] | None
+
+
+class WorkingDirectoryDialog(ModalScreen[WorkingDirResult]):
+    BINDINGS = [
+        Binding("escape", "dismiss(None)", show=False),
+    ]
+
+    def __init__(self, current_directory: Path | None) -> None:
+        super().__init__()
+        self._initial_path = str(current_directory or Path.cwd())
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="working-dir-dialog"):
+            yield Static("Working directory", id="working-dir-dialog-title")
+            yield Input(
+                value=self._initial_path,
+                placeholder="Enter directory path...",
+                id="working-dir-input",
+            )
+            yield Static("", id="working-dir-error")
+            with Horizontal(id="working-dir-dialog-buttons"):
+                yield Button(
+                    "Apply", id="working-dir-apply", classes="editor-button"
+                )
+                yield Button(
+                    "Reset", id="working-dir-reset", classes="editor-button"
+                )
+                yield Button(
+                    "Cancel", id="working-dir-cancel", classes="editor-button"
+                )
+
+    def on_mount(self) -> None:
+        self.query_one("#working-dir-error", Static).display = False
+        path_input = self.query_one("#working-dir-input", Input)
+        path_input.focus()
+        path_input.action_end()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "working-dir-input":
+            event.stop()
+            self._apply_entered_path()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "working-dir-apply":
+            self._apply_entered_path()
+        elif event.button.id == "working-dir-reset":
+            self.dismiss(("reset", None))
+        elif event.button.id == "working-dir-cancel":
+            self.dismiss(None)
+
+    def _apply_entered_path(self) -> None:
+        raw_value = self.query_one("#working-dir-input", Input).value.strip()
+        if not raw_value:
+            self._show_error("Please enter a directory path or click Reset.")
+            return
+        candidate = Path(raw_value).expanduser()
+        if not candidate.is_dir():
+            self._show_error(f"Directory does not exist: {candidate}")
+            return
+        self.dismiss(("set", candidate.resolve()))
+
+    def _show_error(self, message: str) -> None:
+        error_view = self.query_one("#working-dir-error", Static)
+        error_view.update(message)
+        error_view.display = True
+
+
 class SessionsPanel(Vertical):
     BINDINGS = [
         Binding("d", "clear_or_stop", "stop/clear"),
@@ -212,6 +323,7 @@ class SessionsPanel(Vertical):
     def __init__(
         self,
         on_attach: Callable[[int], None],
+        on_new_terminal: Callable[[], None],
         on_clear_or_stop: Callable[[int], None],
         on_clear_finished: Callable[[], None],
         on_close: Callable[[], None],
@@ -219,6 +331,7 @@ class SessionsPanel(Vertical):
     ) -> None:
         super().__init__(id="sessions-panel")
         self._on_attach = on_attach
+        self._on_new_terminal = on_new_terminal
         self._on_clear_or_stop = on_clear_or_stop
         self._on_clear_finished = on_clear_finished
         self._on_close = on_close
@@ -230,6 +343,11 @@ class SessionsPanel(Vertical):
             yield OptionList(id="sessions-list")
             with Horizontal(id="sessions-footer"):
                 yield Button("Attach", id="sessions-attach", classes="editor-button")
+                yield Button(
+                    "New terminal",
+                    id="sessions-new-terminal",
+                    classes="editor-button",
+                )
                 yield Button(
                     "Stop / Clear", id="sessions-clear-one", classes="editor-button"
                 )
@@ -284,12 +402,17 @@ class SessionsPanel(Vertical):
         finished = (
             f"{session.finished_at:%H:%M:%S}" if session.finished_at else "--:--:--"
         )
+        duration = (
+            str(session.finished_at - session.started_at).split(".", maxsplit=1)[0]
+            if session.finished_at is not None
+            else "--:--:--"
+        )
         if session.error is not None:
-            return f"❌  {session.command.title}  (error | {finished})"
+            return f"❌  {session.command.title}  (error | {duration} | {finished})"
         marker = "✅" if session.exit_code == 0 else "❌"
         return (
             f"{marker}  {session.command.title}  "
-            f"(exit {session.exit_code} | {finished})"
+            f"(exit {session.exit_code} | {duration} | {finished})"
         )
 
     def on_option_list_option_highlighted(
@@ -314,6 +437,8 @@ class SessionsPanel(Vertical):
             session_id = self.selected_session_id()
             if session_id is not None:
                 self._on_attach(session_id)
+        elif button_id == "sessions-new-terminal":
+            self._on_new_terminal()
         elif button_id == "sessions-clear-one":
             self.action_clear_or_stop()
         elif button_id == "sessions-clear-finished":
@@ -358,6 +483,12 @@ class _AppFooter(Footer):
         hide_f_keys = (
             isinstance(self.app, TerminalRunnerApp) and self.app._panel_is_open()
         )
+        selected_command = (
+            self.app._selected_command()
+            if isinstance(self.app, TerminalRunnerApp) and not hide_f_keys
+            else None
+        )
+        selected_is_bg = selected_command is not None and selected_command.background
         ctrl_keys: list[Widget] = []
         f_keys: list[Widget] = []
         panel_keys: list[Widget] = []
@@ -371,11 +502,28 @@ class _AppFooter(Footer):
                 elif child.key in {"d", "c", "ctrl+s", "escape"}:
                     panel_keys.append(child)
                 elif child.key.startswith("ctrl+"):
+                    if sessions_open and child.key == "ctrl+d":
+                        child = FooterKey(
+                            child.key,
+                            child.key_display,
+                            "new terminal",
+                            child.action,
+                        ).data_bind(compact=Footer.compact)
                     ctrl_keys.append(child)
-                elif child.key in {"f1", "f2", "f3"}:
+                elif child.key in {"f1", "f2", "f3", "f5"}:
                     if not hide_f_keys:
                         f_keys.append(child)
                 else:
+                    if (
+                        selected_is_bg
+                        and child.action == "run_selected_background"
+                    ):
+                        child = FooterKey(
+                            child.key,
+                            child.key_display,
+                            "run term",
+                            child.action,
+                        ).data_bind(compact=Footer.compact)
                     other_keys.append(child)
             else:
                 other_keys.append(child)
@@ -410,10 +558,14 @@ class TerminalRunnerApp(App[None]):
     BINDINGS = [
         Binding("ctrl+d", "open_terminal", "terminal", priority=True),
         Binding("ctrl+q", "quit", "quit"),
-        Binding("f1", "show_command", "command info"),
-        Binding("f2", "toggle_config_editor", "edit config"),
+        Binding("f1", "show_command", "cmd info"),
+        Binding("f2", "toggle_config_editor", "edit cmds"),
         Binding("f3", "toggle_sessions_panel", "sessions"),
-        Binding("b", "run_selected_background", "run in background"),
+        Binding("f5", "reload_config", "reload cmds"),
+        Binding("slash", "open_filter", "filter"),
+        Binding("w", "set_working_directory", "set dir"),
+        Binding("ц", "set_working_directory", show=False),
+        Binding("b", "run_selected_background", "run bg"),
         Binding("и", "run_selected_background", show=False),
         Binding("shift+enter", "run_selected_background", show=False),
         Binding("ctrl+s", "save_config", "save"),
@@ -449,7 +601,12 @@ class TerminalRunnerApp(App[None]):
         self._editor_has_read_error = False
         self.sessions: list[PtySession] = []
         self._next_session_id = 1
+        self.working_directory: Path | None = None
+        self._filter_query = ""
+        self._visible_indices: list[int] = []
+        self._footer_background_mode = False
         self._load_initial_catalog()
+        self._visible_indices = list(range(len(self.commands)))
 
     def _prioritize_terminal_binding(self) -> None:
         bindings = self._bindings.key_to_bindings
@@ -481,10 +638,16 @@ class TerminalRunnerApp(App[None]):
         with Vertical(id="body"):
             yield Static(self.configuration_error or "", id="configuration-error")
             yield Static("Commands", id="commands-title", classes="panel-title")
+            with Horizontal(id="command-filter-bar"):
+                yield Static("/", id="command-filter-prefix")
+                yield Input(
+                    placeholder="Filter commands...", id="command-filter-input"
+                )
             yield CommandGrid(id="command-list")
             yield CommandInfoPanel(self.action_close_command_info)
             yield SessionsPanel(
                 self._attach_session_by_id,
+                self._open_new_shell,
                 self._clear_or_stop_session,
                 self._clear_finished_sessions,
                 self.action_close_sessions_panel,
@@ -513,9 +676,11 @@ class TerminalRunnerApp(App[None]):
 
     async def on_mount(self) -> None:
         self._set_window_title(self.APP_NAME)
+        self.query_one("#command-filter-bar", Horizontal).display = False
         self.query_one(CommandInfoPanel).display = False
         self.query_one(SessionsPanel).display = False
         self.query_one(ConfigEditorPanel).display = False
+        self._update_commands_title()
         if self.configuration_error:
             self._set_main_views_visible(False)
             self.query_one("#configuration-error", Static).display = True
@@ -529,22 +694,40 @@ class TerminalRunnerApp(App[None]):
     def check_action(
         self, action: str, parameters: tuple[object, ...]
     ) -> bool | None:
+        filter_focused = self._filter_input_focused()
         if action == "toggle_config_editor":
             return len(self.screen_stack) == 1
         if action == "save_config":
             return len(self.screen_stack) == 1 and self._config_editor_is_open()
+        if action == "reload_config":
+            return len(self.screen_stack) == 1 and not self._config_editor_is_open()
         if action == "close_active_panel":
             return len(self.screen_stack) == 1 and self._panel_is_open()
         if action == "show_command":
             return len(self.screen_stack) == 1 and not self.configuration_error
         if action == "toggle_sessions_panel":
             return len(self.screen_stack) == 1
-        if action == "run_selected_background":
-            return not self.configuration_error and not self._panel_is_open()
+        if action in {"open_filter", "set_working_directory"}:
+            return (
+                len(self.screen_stack) == 1
+                and not self.configuration_error
+                and not self._panel_is_open()
+                and not filter_focused
+            )
+        if action in {
+            "run_selected_background",
+            "select_left",
+            "select_right",
+            "select_next",
+            "select_previous",
+        }:
+            return (
+                not self.configuration_error
+                and not self._panel_is_open()
+                and not filter_focused
+            )
         if action == "open_terminal":
             return len(self.screen_stack) == 1
-        if action in {"select_next", "select_previous", "select_left", "select_right"}:
-            return not self.configuration_error and not self._panel_is_open()
         return True
 
     def on_unmount(self) -> None:
@@ -607,7 +790,7 @@ class TerminalRunnerApp(App[None]):
     def on_click(self, event: Click) -> None:
         if self.configuration_error or self._panel_is_open():
             return
-        if isinstance(event.widget, (Button, Footer)):
+        if isinstance(event.widget, (Button, Footer, Input)):
             return
         self._focus_selected_button()
 
@@ -617,8 +800,7 @@ class TerminalRunnerApp(App[None]):
         command = self._selected_command()
         if command is None or command.is_separator:
             return
-        session = self._start_session(command)
-        self._attach_session(session)
+        self._request_run_command(command, background=command.background)
 
     def action_run_selected_background(self) -> None:
         if self.configuration_error or self._panel_is_open():
@@ -626,7 +808,32 @@ class TerminalRunnerApp(App[None]):
         command = self._selected_command()
         if command is None or command.is_separator:
             return
+        self._request_run_command(command, background=not command.background)
+
+    def _request_run_command(
+        self, command: CommandDefinition, *, background: bool
+    ) -> None:
+        if not command.confirm:
+            self._execute_command(command, background=background)
+            return
+
+        def handle_confirm(confirmed: bool | None) -> None:
+            if confirmed:
+                self._execute_command(command, background=background)
+            elif not self._panel_is_open():
+                self._focus_selected_button()
+
+        self.push_screen(
+            ConfirmCommandDialog(command, self.working_directory), handle_confirm
+        )
+
+    def _execute_command(
+        self, command: CommandDefinition, *, background: bool
+    ) -> None:
         session = self._start_session(command)
+        if not background:
+            self._attach_session(session)
+            return
         self._refresh_sessions_ui()
         if session.error is not None:
             self._finish_command(
@@ -642,18 +849,96 @@ class TerminalRunnerApp(App[None]):
             tooltip=command.description,
         )
 
-    def action_open_terminal(self) -> None:
-        if self._sessions_panel_is_open() or not self.sessions:
-            self._open_new_shell()
+    def action_set_working_directory(self) -> None:
+        if self.configuration_error or self._panel_is_open():
             return
-        if len(self.sessions) == 1:
-            self._attach_session(self.sessions[0])
+
+        def handle_result(result: WorkingDirResult) -> None:
+            if result is None:
+                self._focus_selected_button()
+                return
+            action, path = result
+            if action == "reset":
+                self.working_directory = None
+                self._set_status("Working directory reset to default")
+            elif path is not None:
+                self.working_directory = path
+                self._set_status(f"Working directory: {path}")
+            self._update_commands_title()
+            self._focus_selected_button()
+
+        self.push_screen(
+            WorkingDirectoryDialog(self.working_directory), handle_result
+        )
+
+    def _update_commands_title(self) -> None:
+        try:
+            title = self.query_one("#commands-title", Static)
+        except NoMatches:
+            return
+        current_dir = self.working_directory or Path.cwd()
+        title.update(f"Commands — Working dir: {current_dir}")
+
+    async def action_open_filter(self) -> None:
+        if self.configuration_error or self._panel_is_open():
+            return
+        filter_bar = self.query_one("#command-filter-bar", Horizontal)
+        filter_input = self.query_one("#command-filter-input", Input)
+        if not filter_bar.display:
+            filter_bar.display = True
+            await self._layout_commands(
+                self._command_rows_for_height(self.size.height), force=True
+            )
+        filter_input.focus()
+
+    async def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "command-filter-input":
+            return
+        self._filter_query = event.value
+        await self._apply_filter()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "command-filter-input":
+            return
+        event.stop()
+        self.action_run_selected()
+
+    async def on_key(self, event: Key) -> None:
+        if (
+            event.key == "escape"
+            and len(self.screen_stack) == 1
+            and not self._panel_is_open()
+            and self._filter_is_open()
+        ):
+            event.prevent_default()
+            event.stop()
+            await self._close_filter()
+            return
+        if (
+            self.focused is not None
+            and getattr(self.focused, "id", None) == "command-filter-input"
+            and event.key in {"down", "tab"}
+        ):
+            event.prevent_default()
+            event.stop()
+            self._focus_selected_button()
+
+    def action_open_terminal(self) -> None:
+        if self._sessions_panel_is_open() or not any(
+            session.is_running for session in self.sessions
+        ):
+            self._open_new_shell()
             return
         self.action_toggle_sessions_panel()
 
     def _open_new_shell(self) -> None:
         with self.suspend():
-            result = self.executor.open_terminal()
+            if self.working_directory is not None:
+                result = self.executor.open_terminal(
+                    cwd=str(self.working_directory)
+                )
+            else:
+                result = self.executor.open_terminal()
         if result.error is not None:
             self._finish_command(result)
         else:
@@ -803,13 +1088,36 @@ class TerminalRunnerApp(App[None]):
             if session_id is not None:
                 self._attach_session_by_id(session_id)
 
-    def action_close_active_panel(self) -> None:
+    async def action_close_active_panel(self) -> None:
         if self._config_editor_is_open():
             self.action_close_config_editor()
         elif self._sessions_panel_is_open():
             self.action_close_sessions_panel()
         elif self._command_info_is_open():
             self.action_close_command_info()
+
+    async def action_reload_config(self) -> None:
+        if self._config_editor_is_open() or len(self.screen_stack) != 1:
+            return
+        try:
+            catalog = load_catalog(self.config_path)
+        except ConfigurationError as error:
+            message = str(error)
+            if self.configuration_error:
+                self.configuration_error = message
+                self.query_one("#configuration-error", Static).update(message)
+            self._set_status(
+                f"❌ {message}", tooltip=message, status_class="status-error"
+            )
+            return
+        await self._apply_catalog(catalog)
+        now = datetime.now()
+        self._set_status(
+            "✅ Config reloaded",
+            time_text=f"🕒 {now:%H:%M:%S}",
+            status_class="status-success",
+        )
+        self._saved_status = self._capture_status()
 
     async def action_save_config(self) -> None:
         if not self._config_editor_is_open():
@@ -852,26 +1160,43 @@ class TerminalRunnerApp(App[None]):
         if not self._panel_is_open():
             self._select_horizontal_command(1)
 
-    async def _layout_commands(self, command_rows: int) -> None:
-        if command_rows == self.command_rows:
+    async def _layout_commands(
+        self, command_rows: int, *, force: bool = False
+    ) -> None:
+        if command_rows == self.command_rows and not force:
             return
+        if not self._filter_query:
+            self._visible_indices = list(range(len(self.commands)))
         command_list = self.query_one("#command-list", CommandGrid)
         self.command_rows = command_rows
-        self.command_columns = math.ceil(len(self.commands) / self.command_rows)
+        self.command_columns = (
+            math.ceil(len(self._visible_indices) / self.command_rows)
+            if self._visible_indices
+            else 0
+        )
         command_list.scroll_to(x=0, animate=False, immediate=True)
-        columns = [
-            self._build_column(column_index)
-            for column_index in range(self.command_columns)
-        ]
+        if not self._visible_indices:
+            children: list[Widget] = [
+                Static("No matching commands", id="command-filter-empty")
+            ]
+        else:
+            children = [
+                self._build_column(column_index)
+                for column_index in range(self.command_columns)
+            ]
         async with command_list.batch():
             await command_list.remove_children()
-            await command_list.mount_all(columns)
-        if self.selected_index is not None:
+            await command_list.mount_all(children)
+        self._refresh_sessions_ui()
+        if (
+            self.selected_index is not None
+            and self.selected_index in self._visible_indices
+        ):
             selected_button = self.query_one(
                 f"#command-{self.selected_index}", Button
             )
             selected_button.add_class("is-selected")
-            if not self._panel_is_open():
+            if not self._panel_is_open() and not self._filter_input_focused():
                 selected_button.focus()
 
     def _build_column(self, column_index: int) -> Vertical:
@@ -879,25 +1204,81 @@ class TerminalRunnerApp(App[None]):
         slice_end = first_index + self.command_rows
         buttons = [
             Button(
-                command.title,
+                self.commands[index].title,
                 id=f"command-{index}",
                 classes=(
                     "command-button command-separator"
-                    if command.is_separator
+                    if self.commands[index].is_separator
                     else "command-button"
                 ),
-                tooltip=command.title,
-                disabled=command.is_separator,
+                tooltip=self.commands[index].title,
+                disabled=self.commands[index].is_separator,
             )
-            for index, command in enumerate(
-                self.commands[first_index:slice_end], start=first_index
-            )
+            for index in self._visible_indices[first_index:slice_end]
         ]
         return Vertical(*buttons, classes="command-column")
 
-    @staticmethod
-    def _command_rows_for_height(screen_height: int) -> int:
-        return max(screen_height - 12, 1)
+    def _command_rows_for_height(self, screen_height: int) -> int:
+        filter_rows = 2 if self._filter_is_open() else 0
+        return max(screen_height - 12 - filter_rows, 1)
+
+    def _filter_is_open(self) -> bool:
+        try:
+            return self.query_one("#command-filter-bar", Horizontal).display
+        except NoMatches:
+            return False
+
+    def _filter_input_focused(self) -> bool:
+        if not self._filter_is_open():
+            return False
+        try:
+            return self.focused is self.query_one("#command-filter-input", Input)
+        except NoMatches:
+            return False
+
+    async def _close_filter(self) -> None:
+        filter_bar = self.query_one("#command-filter-bar", Horizontal)
+        filter_input = self.query_one("#command-filter-input", Input)
+        self._filter_query = ""
+        filter_input.value = ""
+        filter_bar.display = False
+        await self._apply_filter()
+        if not self.configuration_error and not self._panel_is_open():
+            self._focus_selected_button()
+
+    async def _apply_filter(self) -> None:
+        self._visible_indices = self._compute_visible_indices(self._filter_query)
+        runnable_visible = [
+            index
+            for index in self._visible_indices
+            if not self.commands[index].is_separator
+        ]
+        if self.selected_index not in runnable_visible:
+            self.selected_index = runnable_visible[0] if runnable_visible else None
+        await self._layout_commands(
+            self._command_rows_for_height(self.size.height), force=True
+        )
+        self._update_command_summary()
+
+    def _compute_visible_indices(self, query: str) -> list[int]:
+        needle = query.strip().lower()
+        if not needle:
+            return list(range(len(self.commands)))
+        visible: list[int] = []
+        pending_separator: int | None = None
+        for index, command in enumerate(self.commands):
+            if command.is_separator:
+                pending_separator = index
+                continue
+            haystack = (
+                f"{command.title}\n{command.description}\n{command.command}".lower()
+            )
+            if needle in haystack:
+                if pending_separator is not None:
+                    visible.append(pending_separator)
+                    pending_separator = None
+                visible.append(index)
+        return visible
 
     def _finish_command(
         self,
@@ -959,15 +1340,30 @@ class TerminalRunnerApp(App[None]):
         if self.commands[index].is_separator:
             return
         if self.selected_index is not None:
-            self.query_one(f"#command-{self.selected_index}", Button).remove_class(
-                "is-selected"
-            )
+            try:
+                self.query_one(
+                    f"#command-{self.selected_index}", Button
+                ).remove_class("is-selected")
+            except NoMatches:
+                pass
         self.selected_index = index
-        self.query_one(f"#command-{index}", Button).add_class("is-selected")
+        try:
+            self.query_one(f"#command-{index}", Button).add_class("is-selected")
+        except NoMatches:
+            pass
         self._update_command_summary()
 
     def _update_command_summary(self) -> None:
-        self._set_command_summary(self._selected_command())
+        selected = self._selected_command()
+        self._set_command_summary(selected)
+        bg_mode = bool(
+            selected is not None
+            and selected.background
+            and not self._panel_is_open()
+        )
+        if bg_mode != self._footer_background_mode:
+            self._footer_background_mode = bg_mode
+            self.refresh_bindings()
 
     def _update_session_summary(self, session_id: int | None) -> None:
         session = (
@@ -976,6 +1372,41 @@ class TerminalRunnerApp(App[None]):
             else None
         )
         self._set_command_summary(session.command if session is not None else None)
+        if not self._sessions_panel_is_open():
+            return
+        if session is None:
+            self._set_status("")
+            return
+        if session.is_running:
+            self._set_status(
+                f"⏳ {session.command.title}: Running in background",
+                time_text=f"🕒 {session.started_at:%H:%M:%S}",
+                tooltip=session.command.description,
+            )
+            return
+        time_text = (
+            f"🕒 {session.finished_at:%H:%M:%S}" if session.finished_at else ""
+        )
+        tooltip = (
+            self._format_timing_tooltip(session.started_at, session.finished_at)
+            or session.command.description
+        )
+        if session.error is not None:
+            self._set_status(
+                f"❌ {session.command.title}: {session.error}",
+                time_text=time_text,
+                tooltip=tooltip,
+                status_class="status-error",
+            )
+            return
+        is_error = session.exit_code not in (None, 0)
+        marker = "❌" if is_error else "✅"
+        self._set_status(
+            f"{marker} {session.command.title}: Exited with code {session.exit_code}",
+            time_text=time_text,
+            tooltip=tooltip,
+            status_class="status-error" if is_error else "status-success",
+        )
 
     def _set_command_summary(self, command: CommandDefinition | None) -> None:
         description = self.query_one("#command-summary-description", Static)
@@ -992,13 +1423,18 @@ class TerminalRunnerApp(App[None]):
         command_text.tooltip = command.command
 
     def _select_adjacent_command(self, direction: int) -> None:
-        if not self.commands or self.selected_index is None:
+        if not self._visible_indices or self.selected_index is None:
             return
-        current_index = self.selected_index
-        for _ in range(len(self.commands)):
-            current_index = (current_index + direction) % len(self.commands)
-            if not self.commands[current_index].is_separator:
-                self._select_index(current_index)
+        try:
+            position = self._visible_indices.index(self.selected_index)
+        except ValueError:
+            position = 0
+        count = len(self._visible_indices)
+        for _ in range(count):
+            position = (position + direction) % count
+            candidate = self._visible_indices[position]
+            if not self.commands[candidate].is_separator:
+                self._select_index(candidate)
                 break
         self._focus_selected_button()
 
@@ -1010,8 +1446,12 @@ class TerminalRunnerApp(App[None]):
             or self.selected_index is None
         ):
             return
-        current_column = self.selected_index // self.command_rows
-        current_row = self.selected_index % self.command_rows
+        try:
+            position = self._visible_indices.index(self.selected_index)
+        except ValueError:
+            return
+        current_column = position // self.command_rows
+        current_row = position % self.command_rows
         for column_offset in range(1, self.command_columns):
             target_column = (
                 current_column + direction * column_offset
@@ -1026,12 +1466,14 @@ class TerminalRunnerApp(App[None]):
         self, column: int, preferred_row: int
     ) -> int | None:
         start = column * self.command_rows
-        end = min(start + self.command_rows, len(self.commands))
+        end = min(start + self.command_rows, len(self._visible_indices))
         preferred = min(start + preferred_row, end - 1)
-        for index in range(preferred, start - 1, -1):
+        for position in range(preferred, start - 1, -1):
+            index = self._visible_indices[position]
             if not self.commands[index].is_separator:
                 return index
-        for index in range(preferred + 1, end):
+        for position in range(preferred + 1, end):
+            index = self._visible_indices[position]
             if not self.commands[index].is_separator:
                 return index
         return None
@@ -1112,11 +1554,19 @@ class TerminalRunnerApp(App[None]):
     def _start_session(self, command: CommandDefinition) -> PtySession:
         session_id = self._next_session_id
         self._next_session_id += 1
-        session = self.executor.start_pty_session(
-            command,
-            session_id,
-            on_exit=self._schedule_session_exit,
-        )
+        if self.working_directory is not None:
+            session = self.executor.start_pty_session(
+                command,
+                session_id,
+                cwd=str(self.working_directory),
+                on_exit=self._schedule_session_exit,
+            )
+        else:
+            session = self.executor.start_pty_session(
+                command,
+                session_id,
+                on_exit=self._schedule_session_exit,
+            )
         self.sessions.append(session)
         return session
 
@@ -1130,7 +1580,7 @@ class TerminalRunnerApp(App[None]):
         if session not in self.sessions:
             return
         self._refresh_sessions_ui()
-        if self._config_editor_is_open():
+        if self._config_editor_is_open() or self._sessions_panel_is_open():
             return
         running = sum(1 for item in self.sessions if item.is_running)
         if running > 0:
@@ -1210,20 +1660,24 @@ class TerminalRunnerApp(App[None]):
             for session in self.sessions
             if session.is_running
         }
-        try:
-            for index, command in enumerate(self.commands):
-                if command.is_separator:
-                    continue
+        for index in self._visible_indices:
+            command = self.commands[index]
+            if command.is_separator:
+                continue
+            try:
                 button = self.query_one(f"#command-{index}", Button)
-                if (command.title, command.command) in running_commands:
-                    button.add_class("is-running")
-                else:
-                    button.remove_class("is-running")
+            except NoMatches:
+                continue
+            if (command.title, command.command) in running_commands:
+                button.add_class("is-running")
+            else:
+                button.remove_class("is-running")
+        try:
             panel = self.query_one(SessionsPanel)
-            if panel.display:
-                panel.refresh_sessions(self.sessions)
         except NoMatches:
-            pass
+            return
+        if panel.display:
+            panel.refresh_sessions(self.sessions)
 
     def _set_active_panel(self, panel: str) -> None:
         body = self.query_one("#body")
@@ -1250,6 +1704,7 @@ class TerminalRunnerApp(App[None]):
 
         self.query_one("#configuration-error", Static).display = False
         self.query_one("#commands-title", Static).display = False
+        self.query_one("#command-filter-bar", Horizontal).display = False
         self.query_one("#command-list", CommandGrid).display = False
         if panel == "editor":
             self.query_one("#command-summary").display = False
@@ -1261,6 +1716,9 @@ class TerminalRunnerApp(App[None]):
 
     def _set_main_views_visible(self, visible: bool) -> None:
         self.query_one("#commands-title", Static).display = visible
+        self.query_one("#command-filter-bar", Horizontal).display = (
+            visible and bool(self._filter_query)
+        )
         self.query_one("#command-list", CommandGrid).display = visible
         self.query_one("#command-summary").display = visible
         self.query_one("#status-bar").display = visible
@@ -1310,10 +1768,24 @@ class TerminalRunnerApp(App[None]):
         self.configuration_error = None
         self.commands = catalog.commands
         self.executor.shell = catalog.shell
-        self.selected_index = self._matching_command_index(previous)
+        self._visible_indices = self._compute_visible_indices(self._filter_query)
+        runnable_visible = [
+            index
+            for index in self._visible_indices
+            if not self.commands[index].is_separator
+        ]
+        matched = self._matching_command_index(previous)
+        if self._filter_query and matched not in runnable_visible:
+            self.selected_index = runnable_visible[0] if runnable_visible else None
+        else:
+            self.selected_index = matched
         self.command_rows = 0
         self.query_one("#configuration-error", Static).display = False
-        await self._layout_commands(self._command_rows_for_height(self.size.height))
+        if not self._panel_is_open():
+            self._set_main_views_visible(True)
+        await self._layout_commands(
+            self._command_rows_for_height(self.size.height), force=True
+        )
         self._update_command_summary()
         self._refresh_sessions_ui()
         self.command_layout_ready = True

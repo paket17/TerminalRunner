@@ -8,7 +8,7 @@ import yaml
 from .models import CommandCatalog, CommandDefinition
 
 ALLOWED_TOP_LEVEL_FIELDS = {"shell", "commands"}
-ALLOWED_ENTRY_FIELDS = {"title", "description", "command"}
+ALLOWED_ENTRY_FIELDS = {"title", "description", "command", "confirm", "background"}
 BUNDLED_CONFIG_PATH = Path(__file__).with_name("commands.yaml")
 
 
@@ -143,7 +143,17 @@ def _parse_entry(entry: object, index: int) -> CommandDefinition:
         raise ConfigurationError(
             f"command for '{title}' must be a non-empty string."
         )
-    return CommandDefinition(title=title, description=description, command=command)
+    confirm = _parse_bool_field(entry.get("confirm", False), "confirm", title)
+    background = _parse_bool_field(
+        entry.get("background", False), "background", title
+    )
+    return CommandDefinition(
+        title=title,
+        description=description,
+        command=command,
+        confirm=confirm,
+        background=background,
+    )
 
 
 def _parse_description(description: object, title: str) -> str:
@@ -154,3 +164,11 @@ def _parse_description(description: object, title: str) -> str:
             f"description for command '{title}' must be a string."
         )
     return description
+
+
+def _parse_bool_field(value: object, field_name: str, title: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigurationError(
+            f"{field_name} for command '{title}' must be a boolean."
+        )
+    return value

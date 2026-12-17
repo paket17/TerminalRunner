@@ -160,3 +160,25 @@ class CommandExecutorTests(unittest.TestCase):
         self.assertIn("Ctrl+D", handler)
         self.assertIn("Ctrl+В", handler)
         self.assertIn("[Console]::WriteLine()", handler)
+
+    @patch("terminalrunner.runner.sys.platform", "win32")
+    @patch("terminalrunner.runner.subprocess.run")
+    def test_open_terminal_forwards_cwd_when_provided(self, run: Mock) -> None:
+        run.return_value = subprocess.CompletedProcess([], 0)
+
+        result = CommandExecutor("auto").open_terminal(cwd="C:/temp")
+
+        self.assertEqual(result.exit_code, 0)
+        run.assert_called_once_with(
+            ["cmd.exe", "/d", "/k", "echo Type exit to return to TerminalRunner."],
+            cwd="C:/temp",
+            check=False,
+        )
+
+    @patch("terminalrunner.runner.PtySession")
+    def test_start_pty_session_forwards_cwd(self, session_cls: Mock) -> None:
+        command = CommandDefinition(title="Build", command="make")
+        CommandExecutor("pwsh").start_pty_session(command, 7, cwd="/tmp/work")
+
+        session_cls.assert_called_once()
+        self.assertEqual(session_cls.call_args.kwargs["cwd"], "/tmp/work")

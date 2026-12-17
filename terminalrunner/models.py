@@ -9,6 +9,8 @@ class CommandDefinition:
     description: str = ""
     command: str = ""
     is_separator: bool = False
+    confirm: bool = False
+    background: bool = False
 
 
 @dataclass(frozen=True)

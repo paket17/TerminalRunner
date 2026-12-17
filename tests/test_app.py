@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,15 +8,17 @@ from unittest.mock import Mock, patch
 
 from textual.command import CommandPalette
 from textual.events import MouseScrollDown
-from textual.widgets import Button, Static, TextArea
+from textual.widgets import Button, Input, OptionList, Static, TextArea
 
 from terminalrunner.app import (
     CommandInfoPanel,
     ConfigEditorPanel,
+    ConfirmCommandDialog,
     ConfirmDiscardDialog,
     ConfirmQuitDialog,
     SessionsPanel,
     TerminalRunnerApp,
+    WorkingDirectoryDialog,
 )
 from terminalrunner.models import CommandDefinition
 from terminalrunner.pty_session import PtySession
@@ -955,10 +958,13 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
                 [
                     "terminal",
                     "quit",
-                    "run in background",
-                    "command info",
-                    "edit config",
+                    "filter",
+                    "set dir",
+                    "run bg",
+                    "cmd info",
+                    "edit cmds",
                     "sessions",
+                    "reload cmds",
                 ],
             )
 
@@ -969,48 +975,63 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
                 app.query_one("#command-0", Button).has_class("is-running")
             )
 
-            # With 1 session, Ctrl+D attaches directly to it (and detaches back)
-            with (
-                patch.object(app, "suspend") as suspend,
-                patch.object(app.sessions[0], "attach_stdio", return_value=True),
-            ):
-                await pilot.press("ctrl+d")
-            suspend.assert_called_once()
-            self.assertEqual(len(app.sessions), 1)
-
-            # Launch second command in background using Cyrillic layout ('и' for 'b')
-            await pilot.press("down", "и")
-            self.assertEqual(len(app.sessions), 2)
-
-            # With 2+ sessions, Ctrl+D opens the SessionsPanel picker full-top
+            # With 1 running session, Ctrl+D opens the SessionsPanel picker
             await pilot.press("ctrl+d")
             await pilot.pause()
             sessions_panel = app.query_one(SessionsPanel)
             self.assertTrue(sessions_panel.display)
             self.assertFalse(app.query_one("#commands-title", Static).display)
-            self.assertEqual(len(app.query("#sessions-new-shell")), 0)
+            self.assertEqual(len(app.query("#sessions-new-terminal")), 1)
             self.assertEqual(len(app.query("Footer .footer-separator")), 1)
             self.assertEqual(
                 [k.description for k in app.query("Footer FooterKey")][2:-1],
                 ["attach", "stop/clear", "clear finished", "close"],
             )
+            self.assertEqual(
+                app.query("Footer FooterKey")[0].description,
+                "new terminal",
+            )
             self.assertEqual(app.query("Footer FooterKey")[2].key_display, "enter")
+
+            # Clicking "New terminal" inside SessionsPanel opens a new interactive shell
+            with patch.object(app, "suspend"):
+                await pilot.click("#sessions-new-terminal")
+            app.executor.open_terminal.assert_called_once()
+            await pilot.press("escape")
+            self.assertFalse(sessions_panel.display)
+
+            # Launch second command in background using Cyrillic layout ('и' for 'b')
+            await pilot.press("down", "и")
+            self.assertEqual(len(app.sessions), 2)
+
+            # With 2+ running sessions, Ctrl+D opens the SessionsPanel picker
+            await pilot.press("ctrl+d")
+            await pilot.pause()
+            self.assertTrue(sessions_panel.display)
 
             # Summary reflects highlighted session and updates on navigation
             self.assertEqual(
                 str(app.query_one("#command-summary-description", Static).render()),
                 "First desc",
             )
+            self.assertIn(
+                "First: Running in background",
+                str(app.query_one("#status-message", Static).render()),
+            )
             await pilot.press("down")
             self.assertEqual(
                 str(app.query_one("#command-summary-description", Static).render()),
                 "Second desc",
             )
+            self.assertIn(
+                "Second: Running in background",
+                str(app.query_one("#status-message", Static).render()),
+            )
 
             # Ctrl+D inside SessionsPanel opens a new interactive shell
             with patch.object(app, "suspend"):
                 await pilot.press("ctrl+d")
-            app.executor.open_terminal.assert_called_once()
+            self.assertEqual(app.executor.open_terminal.call_count, 2)
 
             # Finish first session and clear finished sessions with Cyrillic 'с' ('c')
             fakes[0].release()
@@ -1209,3 +1230,303 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             status_text = str(app.query_one("#status-message", Static).render())
             self.assertNotIn("Running in background", status_text)
             self.assertIn("Stopped", status_text)
+
+    async def test_inline_filter_filters_commands_and_resets_on_escape(self) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            """commands:
+  - title: Build Tools
+  - title: Run Tests
+    description: Execute unit suite
+    command: py -m unittest
+  - title: Deploy
+  - title: Ship Prod
+    description: Push release
+    command: deploy.sh
+""",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+        async with app.run_test() as pilot:
+            await pilot.press("slash")
+            filter_input = app.query_one("#command-filter-input", Input)
+            self.assertTrue(app.query_one("#command-filter-bar").display)
+            self.assertIs(app.focused, filter_input)
+
+            filter_input.value = "deploy"
+            await pilot.pause()
+
+            self.assertNotIn(
+                "close",
+                [k.description for k in app.query("Footer FooterKey")],
+            )
+
+            buttons = list(app.query("#command-list Button"))
+            self.assertEqual(
+                [str(btn.label) for btn in buttons],
+                ["Deploy", "Ship Prod"],
+            )
+            self.assertEqual(app.selected_index, 3)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertFalse(app.query_one("#command-filter-bar").display)
+            self.assertEqual(len(list(app.query("#command-list Button"))), 4)
+
+    async def test_confirm_command_prompts_before_foreground_and_background_run(
+        self,
+    ) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            """commands:
+  - title: Dangerous
+    command: rm -rf build
+    confirm: true
+""",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+        app._execute_command = Mock()  # type: ignore[method-assign]
+
+        async with app.run_test() as pilot:
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ConfirmCommandDialog)
+            # Cancel is focused by default
+            await pilot.press("enter")
+            await pilot.pause()
+            app._execute_command.assert_not_called()
+
+            await pilot.press("b")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, ConfirmCommandDialog)
+            await pilot.click("#confirm-run")
+            await pilot.pause()
+            app._execute_command.assert_called_once()
+            self.assertEqual(
+                app._execute_command.call_args.kwargs, {"background": True}
+            )
+
+    async def test_working_directory_dialog_sets_and_resets_cwd(self) -> None:
+        target_dir = Path(self.tempdir.name) / "subdir"
+        target_dir.mkdir()
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: Work\n    command: echo ok\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+        fake = FakePtyProcess(["ok\r\n"], exitstatus=0)
+        captured_cwds: list[str | None] = []
+
+        def start_session(
+            command: CommandDefinition,
+            session_id: int,
+            *,
+            cwd: str | None = None,
+            on_exit: object = None,
+        ) -> PtySession:
+            del on_exit
+            captured_cwds.append(cwd)
+            return PtySession(
+                session_id,
+                command,
+                ["cmd", "/c", command.command],
+                cwd=cwd,
+                spawner=lambda _argv, _dim, cwd=None: fake,
+            )
+
+        app.executor.start_pty_session = Mock(side_effect=start_session)  # type: ignore[method-assign]
+
+        async with app.run_test() as pilot:
+            await pilot.press("w")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, WorkingDirectoryDialog)
+
+            path_input = app.screen.query_one("#working-dir-input", Input)
+            path_input.value = str(target_dir / "missing")
+            await pilot.pause()
+            await pilot.click("#working-dir-apply")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, WorkingDirectoryDialog)
+            self.assertTrue(app.screen.query_one("#working-dir-error").display)
+
+            path_input.value = str(target_dir)
+            await pilot.pause()
+            await pilot.click("#working-dir-apply")
+            await pilot.pause()
+            self.assertEqual(app.working_directory, target_dir.resolve())
+            self.assertIn(
+                str(target_dir.resolve()),
+                str(app.query_one("#commands-title", Static).render()),
+            )
+
+            await pilot.press("b")
+            await pilot.pause()
+            self.assertEqual(captured_cwds, [str(target_dir.resolve())])
+
+            await pilot.press("w")
+            await pilot.pause()
+            await pilot.click("#working-dir-reset")
+            await pilot.pause()
+            self.assertIsNone(app.working_directory)
+            self.assertEqual(
+                str(app.query_one("#commands-title", Static).render()),
+                f"Commands — Working dir: {Path.cwd()}",
+            )
+
+    async def test_f5_reloads_external_changes_and_preserves_catalog_on_error(
+        self,
+    ) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: Alpha\n    command: echo 1\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+
+        async with app.run_test() as pilot:
+            config_path.write_text(
+                """commands:
+  - title: Alpha
+    command: echo 1
+  - title: Beta
+    command: echo 2
+""",
+                encoding="utf-8",
+            )
+            await pilot.press("f5")
+            await pilot.pause()
+            self.assertEqual(len(app.commands), 2)
+            self.assertIn(
+                "Config reloaded",
+                str(app.query_one("#status-message", Static).render()),
+            )
+
+            config_path.write_text("commands: [broken", encoding="utf-8")
+            await pilot.press("f5")
+            await pilot.pause()
+            self.assertEqual(len(app.commands), 2)
+            self.assertTrue(
+                str(app.query_one("#status-message", Static).render()).startswith("❌")
+            )
+
+    async def test_background_default_command_swaps_enter_and_b_and_updates_footer(
+        self,
+    ) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            """commands:
+  - title: Regular
+    command: echo regular
+  - title: Server
+    command: echo server
+    background: true
+""",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+        fake_proc = FakePtyProcess(["out\r\n"], exitstatus=0)
+        session = PtySession(
+            1,
+            app.commands[1],
+            ["cmd", "/c", app.commands[1].command],
+            spawner=lambda _argv, _dim: fake_proc,
+        )
+        app.executor.start_pty_session = Mock(return_value=session)  # type: ignore[method-assign]
+
+        async with app.run_test() as pilot:
+            # Default command shows "run bg"
+            footer_descriptions = [
+                k.description for k in app.query("Footer FooterKey")
+            ]
+            self.assertIn("run bg", footer_descriptions)
+            self.assertNotIn("run term", footer_descriptions)
+
+            # Moving to background: true command updates footer hint to "run term"
+            await pilot.press("down")
+            await pilot.pause()
+            footer_descriptions = [
+                k.description for k in app.query("Footer FooterKey")
+            ]
+            self.assertIn("run term", footer_descriptions)
+            self.assertNotIn("run bg", footer_descriptions)
+
+            # Enter launches in background without suspending
+            with patch.object(app, "suspend") as suspend:
+                await pilot.press("enter")
+            suspend.assert_not_called()
+            app.executor.start_pty_session.assert_called_once()
+            self.assertEqual(len(app.sessions), 1)
+
+            # 'b' launches in terminal (attached)
+            with (
+                patch.object(app, "suspend") as suspend,
+                patch.object(session, "attach_stdio", return_value=False) as attach,
+            ):
+                await pilot.press("b")
+            suspend.assert_called_once()
+            attach.assert_called_once()
+            fake_proc.release()
+            session.wait(timeout=2.0)
+
+    async def test_filter_keeps_running_indicator_and_sessions_panel_updated(
+        self,
+    ) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            """commands:
+  - title: Alpha
+    command: echo alpha
+  - title: Beta
+    command: echo beta
+""",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+        fake_proc = FakePtyProcess(["out\r\n"], exitstatus=0)
+
+        def start_session(
+            command: CommandDefinition,
+            session_id: int,
+            on_exit: Callable[[PtySession], None] | None = None,
+        ) -> PtySession:
+            return PtySession(
+                session_id,
+                command,
+                ["cmd", "/c", command.command],
+                on_exit=on_exit,
+                spawner=lambda _argv, _dim: fake_proc,
+            )
+
+        app.executor.start_pty_session = Mock(side_effect=start_session)  # type: ignore[method-assign]
+
+        async with app.run_test() as pilot:
+            await pilot.press("slash")
+            await pilot.press("b", "e", "t", "a")
+            await pilot.pause()
+
+            await pilot.press("down", "b")
+            await pilot.pause()
+            beta_button = app.query_one("#command-1", Button)
+            self.assertTrue(beta_button.has_class("is-running"))
+
+            await pilot.press("f3")
+            await pilot.pause()
+            sessions_list = app.query_one("#sessions-list", OptionList)
+            self.assertEqual(sessions_list.option_count, 1)
+            self.assertIn("⏳", str(sessions_list.get_option_at_index(0).prompt))
+
+            fake_proc.release()
+            app.sessions[0].wait(timeout=2.0)
+            await pilot.pause()
+            self.assertIn("✅", str(sessions_list.get_option_at_index(0).prompt))
+
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertFalse(
+                app.query_one("#command-1", Button).has_class("is-running")
+            )
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertFalse(app.query_one("#command-filter-bar").display)

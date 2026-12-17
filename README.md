@@ -39,15 +39,18 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 | --- | --- |
 | `Enter` | Run selected command (press `Ctrl+D` anytime to detach to background) |
 | `b` | Run selected command directly in background |
+| `/` | Filter commands inline above the list |
+| `w` | Set or reset working directory for commands and `Ctrl+D` |
 | `F1` | Open or close the command details popup |
 | `F2` | Open or close the configuration editor |
 | `F3` | Open or close the background sessions panel |
+| `F5` | Reload `commands.yaml` from disk |
 | `Ctrl+S` | Save configuration and reload commands (inside the editor) |
 | `Esc` | Close the active panel |
-| `Ctrl+D` | Open terminal (shell when no sessions, direct attach when 1, sessions list when 2+) |
+| `Ctrl+D` | Open terminal (or sessions list when background commands are running) |
 | `Ctrl+Q` | Quit application (prompts before terminating active background commands) |
 
-`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background sessions are active or when the `F3` Sessions panel is open. When 1 background or buffered session exists, `Ctrl+D` attaches directly to it; when 2 or more exist, it opens the `F3` Sessions panel to choose which one to attach to or stop/clear one or all finished buffers. In `pwsh`, `powershell`, and POSIX shells, press `Ctrl+D` or type `exit` to return to TerminalRunner; in `cmd.exe`, type `exit`.
+`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background commands are running or when the `F3` Sessions panel is open. When one or more background commands are running, `Ctrl+D` opens the `F3` Sessions panel so you can attach to a session, stop/clear buffers, or click **New terminal** to open a plain shell. In `pwsh`, `powershell`, and POSIX shells, press `Ctrl+D` or type `exit` to return to TerminalRunner; in `cmd.exe`, type `exit`.
 
 In the `F1` info view, the command list is replaced with full details, while the bottom pane displaying the description and command remains visible.
 
@@ -73,6 +76,8 @@ Each entry in `commands` may only include the following fields:
 | `title` | Yes | Title displayed in the command list. |
 | `description` | No | Explanation of the command. Displayed in the UI and opened in full via `F1`. Defaults to an empty string. |
 | `command` | Yes, except for separators | Non-empty shell command string executed in the configured `shell`. |
+| `confirm` | No | When `true`, asks for confirmation before running the command. Defaults to `false`. |
+| `background` | No | When `true`, runs the command in background on `Enter` (and `b` opens it in the terminal). Defaults to `false`. |
 
 Example catalog:
 

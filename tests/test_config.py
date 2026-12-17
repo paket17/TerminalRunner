@@ -282,3 +282,49 @@ commands:
 
             self.assertEqual(path.read_text(encoding="utf-8"), content)
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_parses_confirm_flag_and_validates_boolean(self) -> None:
+        catalog = parse_catalog_text(
+            """commands:
+  - title: Safe
+    command: echo ok
+  - title: Dangerous
+    command: rm -rf tmp
+    confirm: true
+"""
+        )
+        self.assertFalse(catalog.commands[0].confirm)
+        self.assertTrue(catalog.commands[1].confirm)
+
+        with self.assertRaisesRegex(ConfigurationError, "must be a boolean"):
+            parse_catalog_text(
+                "commands:\n  - title: Bad\n    command: echo\n    confirm: 'yes'\n"
+            )
+
+        with self.assertRaisesRegex(ConfigurationError, "Separator 'Section'"):
+            parse_catalog_text(
+                "commands:\n  - title: Section\n    confirm: true\n"
+            )
+
+    def test_parses_background_flag_and_validates_boolean(self) -> None:
+        catalog = parse_catalog_text(
+            """commands:
+  - title: Foreground
+    command: echo fg
+  - title: Background
+    command: echo bg
+    background: true
+"""
+        )
+        self.assertFalse(catalog.commands[0].background)
+        self.assertTrue(catalog.commands[1].background)
+
+        with self.assertRaisesRegex(ConfigurationError, "must be a boolean"):
+            parse_catalog_text(
+                "commands:\n  - title: Bad\n    command: echo\n    background: 'yes'\n"
+            )
+
+        with self.assertRaisesRegex(ConfigurationError, "Separator 'Section'"):
+            parse_catalog_text(
+                "commands:\n  - title: Section\n    background: true\n"
+            )

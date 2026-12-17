@@ -24,10 +24,14 @@ class CommandExecutor:
     def __init__(self, shell: str = "auto") -> None:
         self.shell = shell
 
-    def open_terminal(self) -> CommandResult:
+    def open_terminal(self, cwd: str | None = None) -> CommandResult:
         arguments = self._build_interactive_arguments()
         try:
-            completed = self._run_process(arguments)
+            completed = (
+                self._run_process(arguments, cwd=cwd)
+                if cwd is not None
+                else self._run_process(arguments)
+            )
         except KeyboardInterrupt:
             return CommandResult(exit_code=130)
         except OSError as error:
@@ -36,11 +40,17 @@ class CommandExecutor:
             return CommandResult(error=message)
         return CommandResult(exit_code=completed.returncode)
 
-    def run_in_terminal(self, command: CommandDefinition) -> CommandResult:
+    def run_in_terminal(
+        self, command: CommandDefinition, cwd: str | None = None
+    ) -> CommandResult:
         print(f"\n{command.command}", flush=True)
         arguments = self._build_command_arguments(command.command)
         try:
-            completed = self._run_process(arguments)
+            completed = (
+                self._run_process(arguments, cwd=cwd)
+                if cwd is not None
+                else self._run_process(arguments)
+            )
         except KeyboardInterrupt:
             return CommandResult(exit_code=130)
         except OSError as error:
@@ -54,6 +64,7 @@ class CommandExecutor:
         command: CommandDefinition,
         session_id: int,
         *,
+        cwd: str | None = None,
         on_exit: Callable[[PtySession], None] | None = None,
     ) -> PtySession:
         arguments = self._build_command_arguments(command.command)
@@ -61,6 +72,7 @@ class CommandExecutor:
             session_id=session_id,
             command=command,
             argv=arguments,
+            cwd=cwd,
             on_exit=on_exit,
         )
 
@@ -109,12 +121,18 @@ class CommandExecutor:
         ]
 
     @staticmethod
-    def _run_process(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+    def _run_process(
+        arguments: list[str], cwd: str | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
         if sys.platform != "win32":
+            if cwd is not None:
+                return subprocess.run(arguments, cwd=cwd, check=False)
             return subprocess.run(arguments, check=False)
 
         previous_handler = signal.signal(signal.SIGINT, lambda _signal, _frame: None)
         try:
+            if cwd is not None:
+                return subprocess.run(arguments, cwd=cwd, check=False)
             return subprocess.run(arguments, check=False)
         finally:
             signal.signal(signal.SIGINT, previous_handler)

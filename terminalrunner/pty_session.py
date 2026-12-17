@@ -9,6 +9,7 @@ import time
 from ._pty_platform import (
     PtyProcessProtocol,
     bridge_console_input,
+    close_pty_process,
     reset_host_terminal,
     spawn_pty_process,
     terminal_dimensions,
@@ -29,14 +30,16 @@ class PtySession:
         command: CommandDefinition,
         argv: list[str],
         *,
+        cwd: str | None = None,
         on_exit: Callable[[PtySession], None] | None = None,
-        spawner: Callable[[list[str], tuple[int, int]], PtyProcessProtocol] = (
+        spawner: Callable[..., PtyProcessProtocol] = (
             spawn_pty_process
         ),
     ) -> None:
         self.id = session_id
         self.command = command
         self.argv = argv
+        self.cwd = cwd
         self.started_at = datetime.now()
         self.finished_at: datetime | None = None
         self.exit_code: int | None = None
@@ -51,7 +54,12 @@ class PtySession:
         self._proc: PtyProcessProtocol | None = None
 
         try:
-            self._proc = spawner(argv, terminal_dimensions())
+            dims = terminal_dimensions()
+            self._proc = (
+                spawner(argv, dims, cwd=cwd)
+                if cwd is not None
+                else spawner(argv, dims)
+            )
         except OSError as error:
             self.error = f"Unable to start '{command.command}': {error}"
             self.finished_at = datetime.now()
@@ -59,6 +67,7 @@ class PtySession:
             return
 
         Thread(target=self._read_loop, daemon=True).start()
+        Thread(target=self._watch_process_exit, daemon=True).start()
 
     @property
     def is_running(self) -> bool:
@@ -128,8 +137,9 @@ class PtySession:
                 return True
 
             self._done_event.wait(timeout=1.0)
-            self._write_finished_banner()
-            self._wait_for_keypress()
+            if not running:
+                self._write_finished_banner()
+                self._wait_for_keypress()
             return False
         finally:
             reset_host_terminal()
@@ -150,16 +160,27 @@ class PtySession:
         finally:
             self._finalize_process(proc)
 
+    def _watch_process_exit(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        while not self._done_event.is_set():
+            if not proc.isalive():
+                # Give _read_loop a brief window to drain buffered output;
+                # if a detached child (e.g. GUI app) inherited the PTY handle,
+                # close the PTY so read() unblocks instead of hanging forever.
+                if not self._done_event.wait(timeout=0.3):
+                    close_pty_process(proc)
+                return
+            self._done_event.wait(timeout=0.1)
+
     def _finalize_process(self, proc: PtyProcessProtocol) -> None:
         while proc.isalive():
             time.sleep(0.02)
         self.exit_code = proc.exitstatus if proc.exitstatus is not None else 0
         self.finished_at = datetime.now()
         self._done_event.set()
-        try:
-            proc.close()
-        except OSError:
-            pass
+        close_pty_process(proc)
         if self._on_exit is not None:
             self._on_exit(self)
 

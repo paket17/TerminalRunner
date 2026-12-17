@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -124,7 +125,7 @@ class PtySessionTests(unittest.TestCase):
         self.assertIn("done\r\n", written_text)
         self.assertIn("Exited with code 3", written_text)
 
-    def test_attach_stdio_waits_for_keypress_when_process_exits_during_attach(
+    def test_attach_stdio_returns_without_keypress_when_process_exits_during_attach(
         self,
     ) -> None:
         command = CommandDefinition(title="Fast", command="echo fast")
@@ -150,6 +151,82 @@ class PtySessionTests(unittest.TestCase):
             detached = session.attach_stdio()
 
         self.assertFalse(detached)
-        wait_key.assert_called_once_with()
+        wait_key.assert_not_called()
         written_text = "".join(call.args[0] for call in write_stdout.call_args_list)
-        self.assertIn("Exited with code 2", written_text)
+        self.assertNotIn("Press Enter", written_text)
+
+    def test_exits_when_process_dies_even_if_read_blocks(self) -> None:
+        class InheritedHandlePty(FakePtyProcess):
+            def read(self, size: int = 1024) -> str:
+                del size
+                self._alive = False
+                self._gate.wait(timeout=2.0)
+                raise EOFError("Pty is closed")
+
+            def close(self, force: bool = False) -> None:
+                super().close(force=force)
+                self._gate.set()
+
+        command = CommandDefinition(title="Open Editor", command="code .")
+        fake = InheritedHandlePty([], exitstatus=0)
+        session = PtySession(
+            5,
+            command,
+            ["cmd", "/c", "code ."],
+            spawner=lambda _argv, _dim: fake,
+        )
+
+        finished = session.wait(timeout=1.5)
+        self.assertTrue(finished)
+        self.assertTrue(fake.closed)
+        self.assertEqual(session.exit_code, 0)
+
+    def test_exits_when_isalive_marks_pty_closed_before_close(self) -> None:
+        class _Closable:
+            def __init__(self, on_close: Callable[[], None] | None = None) -> None:
+                self.closed = False
+                self._on_close = on_close
+
+            def close(self) -> None:
+                self.closed = True
+                if self._on_close is not None:
+                    self._on_close()
+
+        class WinptyLikePty(FakePtyProcess):
+            def __init__(self) -> None:
+                super().__init__([], exitstatus=0)
+                self.fileobj = _Closable(on_close=self._gate.set)
+                self._server = _Closable()
+
+            def isalive(self) -> bool:
+                alive = super().isalive()
+                self.closed = not alive
+                return alive
+
+            def read(self, size: int = 1024) -> str:
+                del size
+                self._alive = False
+                self._gate.wait(timeout=2.0)
+                raise EOFError("Pty is closed")
+
+            def close(self, force: bool = False) -> None:
+                del force
+                if not self.closed:
+                    self.fileobj.close()
+                    self._server.close()
+                    self.closed = True
+
+        command = CommandDefinition(title="Open Editor", command="code .")
+        fake = WinptyLikePty()
+        session = PtySession(
+            6,
+            command,
+            ["cmd", "/c", "code ."],
+            spawner=lambda _argv, _dim: fake,
+        )
+
+        finished = session.wait(timeout=1.5)
+        self.assertTrue(finished)
+        self.assertTrue(fake.fileobj.closed)
+        self.assertTrue(fake._server.closed)
+        self.assertEqual(session.exit_code, 0)
