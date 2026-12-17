@@ -5,7 +5,7 @@ import codecs
 import os
 import shutil
 import sys
-from threading import Event
+from threading import Event, Lock
 from typing import Protocol
 
 CTRL_D = "\x04"
@@ -20,6 +20,10 @@ _HOST_TERMINAL_RESET = (
 
 _ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
 _STD_INPUT_HANDLE = -10
+_STD_OUTPUT_HANDLE = -11
+_STD_ERROR_HANDLE = -12
+_STD_HANDLES = (_STD_INPUT_HANDLE, _STD_OUTPUT_HANDLE, _STD_ERROR_HANDLE)
+_WINPTY_SPAWN_LOCK = Lock()
 _WAIT_OBJECT_0 = 0x00000000
 _WAIT_TIMEOUT = 0x00000102
 _KEY_EVENT = 0x0001
@@ -197,10 +201,39 @@ def spawn_pty_process(
 ) -> PtyProcessProtocol:
     """Spawn a command in a cross-platform pseudo-terminal."""
     if sys.platform == "win32":
-        from winpty import PtyProcess as WinPtyProcess  # type: ignore[import-untyped]
-
-        return WinPtyProcess.spawn(argv, cwd=cwd, dimensions=dimensions)  # type: ignore[no-any-return]
+        return _spawn_winpty_preserving_std_handles(
+            argv, dimensions=dimensions, cwd=cwd
+        )
     return _PosixPtyProcess.spawn(argv, dimensions=dimensions, cwd=cwd)
+
+
+def _spawn_winpty_preserving_std_handles(
+    argv: list[str],
+    dimensions: tuple[int, int] = (24, 80),
+    cwd: str | None = None,
+) -> PtyProcessProtocol:
+    from winpty import PtyProcess as WinPtyProcess  # type: ignore[import-untyped]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.SetStdHandle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+    kernel32.SetStdHandle.restype = wintypes.BOOL
+    invalid_handle = wintypes.HANDLE(-1).value
+
+    # pywinpty's spawn() replaces the host process's standard handles with
+    # non-inheritable handles, causing grandchildren in subsequent shells to
+    # lose stdout/stderr.
+    with _WINPTY_SPAWN_LOCK:
+        saved_handles = [
+            (std_id, kernel32.GetStdHandle(std_id)) for std_id in _STD_HANDLES
+        ]
+        try:
+            return WinPtyProcess.spawn(argv, cwd=cwd, dimensions=dimensions)  # type: ignore[no-any-return]
+        finally:
+            for std_id, handle in saved_handles:
+                if handle and handle != invalid_handle:
+                    kernel32.SetStdHandle(std_id, handle)
 
 
 def terminal_dimensions() -> tuple[int, int]:

@@ -1,4 +1,6 @@
 from collections.abc import Callable
+import ctypes
+import sys
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -230,3 +232,27 @@ class PtySessionTests(unittest.TestCase):
         self.assertTrue(fake.fileobj.closed)
         self.assertTrue(fake._server.closed)
         self.assertEqual(session.exit_code, 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_windows_pty_spawn_preserves_std_handles_and_inherit_flags(self) -> None:
+        kernel32 = ctypes.windll.kernel32
+        std_ids = (-10, -11, -12)
+
+        def snapshot() -> list[tuple[int, int]]:
+            result: list[tuple[int, int]] = []
+            for std_id in std_ids:
+                handle = kernel32.GetStdHandle(std_id)
+                flags = ctypes.c_uint32()
+                kernel32.GetHandleInformation(handle, ctypes.byref(flags))
+                result.append((handle, flags.value))
+            return result
+
+        before = snapshot()
+        session = PtySession(
+            7,
+            CommandDefinition(title="Echo", command="echo ok"),
+            ["cmd.exe", "/d", "/s", "/c", "echo ok"],
+        )
+        self.assertTrue(session.wait(timeout=5.0))
+        self.assertEqual(session.exit_code, 0)
+        self.assertEqual(snapshot(), before)
