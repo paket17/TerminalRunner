@@ -6,7 +6,6 @@ import os
 import shutil
 import sys
 from threading import Event
-import time
 from typing import Protocol
 
 CTRL_D = "\x04"
@@ -19,18 +18,66 @@ _HOST_TERMINAL_RESET = (
     "\x1b[?9001l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l"
 )
 
-_WINDOWS_SPECIAL_KEYS: dict[str, str] = {
-    "H": "\x1b[A",
-    "P": "\x1b[B",
-    "M": "\x1b[C",
-    "K": "\x1b[D",
-    "G": "\x1b[H",
-    "O": "\x1b[F",
-    "I": "\x1b[5~",
-    "Q": "\x1b[6~",
-    "R": "\x1b[2~",
-    "S": "\x1b[3~",
-}
+_ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
+_STD_INPUT_HANDLE = -10
+_WAIT_OBJECT_0 = 0x00000000
+_WAIT_TIMEOUT = 0x00000102
+_KEY_EVENT = 0x0001
+_WINDOW_BUFFER_SIZE_EVENT = 0x0004
+_RIGHT_ALT_PRESSED = 0x0001
+_LEFT_ALT_PRESSED = 0x0002
+_RIGHT_CTRL_PRESSED = 0x0004
+_LEFT_CTRL_PRESSED = 0x0008
+_VK_D = 0x44
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class _COORD(ctypes.Structure):
+        _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+    class _UChar(ctypes.Union):
+        _fields_ = [("AsciiChar", wintypes.CHAR), ("UnicodeChar", wintypes.WCHAR)]
+
+    class _KEY_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [
+            ("bKeyDown", wintypes.BOOL),
+            ("wRepeatCount", wintypes.WORD),
+            ("wVirtualKeyCode", wintypes.WORD),
+            ("wVirtualScanCode", wintypes.WORD),
+            ("uChar", _UChar),
+            ("dwControlKeyState", wintypes.DWORD),
+        ]
+
+    class _MOUSE_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [
+            ("dwMousePosition", _COORD),
+            ("dwButtonState", wintypes.DWORD),
+            ("dwControlKeyState", wintypes.DWORD),
+            ("dwEventFlags", wintypes.DWORD),
+        ]
+
+    class _WINDOW_BUFFER_SIZE_RECORD(ctypes.Structure):
+        _fields_ = [("dwSize", _COORD)]
+
+    class _MENU_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [("dwCommandId", wintypes.UINT)]
+
+    class _FOCUS_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [("bSetFocus", wintypes.BOOL)]
+
+    class _InputEvent(ctypes.Union):
+        _fields_ = [
+            ("KeyEvent", _KEY_EVENT_RECORD),
+            ("MouseEvent", _MOUSE_EVENT_RECORD),
+            ("WindowBufferSizeEvent", _WINDOW_BUFFER_SIZE_RECORD),
+            ("MenuEvent", _MENU_EVENT_RECORD),
+            ("FocusEvent", _FOCUS_EVENT_RECORD),
+        ]
+
+    class _INPUT_RECORD(ctypes.Structure):
+        _fields_ = [("EventType", wintypes.WORD), ("Event", _InputEvent)]
 
 
 class PtyProcessProtocol(Protocol):
@@ -251,17 +298,36 @@ def _bridge_input_windows(
     on_resize: Callable[[int, int], None],
 ) -> bool:
     import ctypes
-    import msvcrt
+    from ctypes import wintypes
 
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
-    previous_mode = ctypes.c_ulong()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetConsoleMode.restype = wintypes.BOOL
+    kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetConsoleMode.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.ReadConsoleInputW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_INPUT_RECORD),
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.ReadConsoleInputW.restype = wintypes.BOOL
+
+    handle = kernel32.GetStdHandle(_STD_INPUT_HANDLE)
+    previous_mode = wintypes.DWORD()
     has_mode = bool(kernel32.GetConsoleMode(handle, ctypes.byref(previous_mode)))
     if has_mode:
-        # Disable ENABLE_PROCESSED_INPUT so Ctrl+C arrives as \x03 for the PTY.
-        kernel32.SetConsoleMode(handle, previous_mode.value & ~0x0001)
+        kernel32.SetConsoleMode(handle, _ENABLE_VIRTUAL_TERMINAL_INPUT)
 
+    max_events = 1024
+    input_records = (_INPUT_RECORD * max_events)()
+    read_count = wintypes.DWORD(0)
     last_size = terminal_dimensions()
+
     try:
         while not done_event.is_set():
             current_size = terminal_dimensions()
@@ -269,19 +335,60 @@ def _bridge_input_windows(
                 last_size = current_size
                 on_resize(*current_size)
 
-            if not msvcrt.kbhit():
-                time.sleep(0.015)
+            if not has_mode:
+                done_event.wait(timeout=0.05)
                 continue
 
-            ch = msvcrt.getwch()
-            if ch == CTRL_D:
-                return True
-            if ch in ("\x00", "\xe0") and msvcrt.kbhit():
-                mapped = _WINDOWS_SPECIAL_KEYS.get(msvcrt.getwch())
-                if mapped is not None:
-                    on_input(mapped)
+            wait_result = kernel32.WaitForSingleObject(handle, 50)
+            if wait_result != _WAIT_OBJECT_0:
+                if wait_result != _WAIT_TIMEOUT:
+                    done_event.wait(timeout=0.05)
                 continue
-            on_input(ch)
+
+            if not kernel32.ReadConsoleInputW(
+                handle,
+                input_records,
+                max_events,
+                ctypes.byref(read_count),
+            ):
+                continue
+
+            keys: list[str] = []
+            for record in input_records[: read_count.value]:
+                if record.EventType == _KEY_EVENT:
+                    key_event = record.Event.KeyEvent
+                    if not key_event.bKeyDown:
+                        continue
+                    if key_event.dwControlKeyState and key_event.wVirtualKeyCode == 0:
+                        continue
+                    key = key_event.uChar.UnicodeChar
+                    ctrl_pressed = bool(
+                        key_event.dwControlKeyState
+                        & (_LEFT_CTRL_PRESSED | _RIGHT_CTRL_PRESSED)
+                    )
+                    alt_pressed = bool(
+                        key_event.dwControlKeyState
+                        & (_LEFT_ALT_PRESSED | _RIGHT_ALT_PRESSED)
+                    )
+                    if key == CTRL_D or (
+                        key_event.wVirtualKeyCode == _VK_D
+                        and ctrl_pressed
+                        and not alt_pressed
+                    ):
+                        if keys:
+                            on_input("".join(keys))
+                        return True
+                    if key and key != "\x00":
+                        keys.append(key)
+                elif record.EventType == _WINDOW_BUFFER_SIZE_EVENT:
+                    size = record.Event.WindowBufferSizeEvent.dwSize
+                    new_size = (max(1, int(size.Y)), max(1, int(size.X)))
+                    if new_size != last_size:
+                        last_size = new_size
+                        on_resize(*new_size)
+
+            if keys:
+                on_input("".join(keys))
     finally:
         if has_mode:
             kernel32.SetConsoleMode(handle, previous_mode.value)

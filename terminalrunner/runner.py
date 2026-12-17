@@ -26,6 +26,8 @@ class CommandExecutor:
 
     def open_terminal(self, cwd: str | None = None) -> CommandResult:
         arguments = self._build_interactive_arguments()
+        if Path(self.resolve_shell()).stem.lower() == "cmd":
+            return self._open_cmd_in_pty(arguments, cwd=cwd)
         try:
             completed = (
                 self._run_process(arguments, cwd=cwd)
@@ -39,6 +41,27 @@ class CommandExecutor:
             print(f"\n{message}", flush=True)
             return CommandResult(error=message)
         return CommandResult(exit_code=completed.returncode)
+
+    @staticmethod
+    def _open_cmd_in_pty(
+        arguments: list[str], cwd: str | None = None
+    ) -> CommandResult:
+        session = PtySession(
+            0,
+            CommandDefinition(title="Terminal", command=arguments[0]),
+            arguments,
+            cwd=cwd,
+        )
+        if session.error is not None:
+            message = f"Unable to open terminal: {session.error}"
+            print(f"\n{message}", flush=True)
+            return CommandResult(error=message)
+        print(flush=True)
+        detached = session.attach_stdio(show_banner=False)
+        if detached and session.is_running:
+            session.terminate()
+            return CommandResult(exit_code=0)
+        return CommandResult(exit_code=session.exit_code, error=session.error)
 
     def run_in_terminal(
         self, command: CommandDefinition, cwd: str | None = None
@@ -100,7 +123,7 @@ class CommandExecutor:
                 shell_executable,
                 "/d",
                 "/k",
-                "echo Type exit to return to TerminalRunner.",
+                "echo Press Ctrl+D or type exit to return to TerminalRunner.",
             ]
         if shell_name in {"pwsh", "powershell"}:
             hint = (

@@ -82,7 +82,7 @@ class CommandExecutorTests(unittest.TestCase):
     def test_returns_interrupt_exit_code_when_terminal_is_cancelled(
         self, run: Mock
     ) -> None:
-        result = CommandExecutor().open_terminal()
+        result = CommandExecutor("pwsh").open_terminal()
 
         self.assertEqual(result.exit_code, 130)
         run.assert_called_once()
@@ -97,7 +97,7 @@ class CommandExecutorTests(unittest.TestCase):
     ) -> None:
         run.return_value = subprocess.CompletedProcess([], 0)
 
-        result = CommandExecutor().open_terminal()
+        result = CommandExecutor("pwsh").open_terminal()
 
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(set_signal_handler.call_args_list[0].args[0], signal.SIGINT)
@@ -107,19 +107,44 @@ class CommandExecutorTests(unittest.TestCase):
         )
 
     @patch("terminalrunner.runner.sys.platform", "win32")
-    @patch("terminalrunner.runner.subprocess.run")
+    @patch("terminalrunner.runner.PtySession")
     def test_open_terminal_uses_cmd_when_shell_is_auto_on_windows(
-        self, run: Mock
+        self, session_cls: Mock
     ) -> None:
-        run.return_value = subprocess.CompletedProcess([], 0)
+        session = session_cls.return_value
+        session.error = None
+        session.exit_code = 0
+        session.attach_stdio.return_value = False
 
         result = CommandExecutor("auto").open_terminal()
 
         self.assertEqual(result.exit_code, 0)
-        run.assert_called_once_with(
-            ["cmd.exe", "/d", "/k", "echo Type exit to return to TerminalRunner."],
-            check=False,
+        session_cls.assert_called_once()
+        self.assertEqual(
+            session_cls.call_args.args[2],
+            [
+                "cmd.exe",
+                "/d",
+                "/k",
+                "echo Press Ctrl+D or type exit to return to TerminalRunner.",
+            ],
         )
+        session.attach_stdio.assert_called_once_with(show_banner=False)
+
+    @patch("terminalrunner.runner.sys.platform", "win32")
+    @patch("terminalrunner.runner.PtySession")
+    def test_open_terminal_terminates_cmd_pty_on_ctrl_d(
+        self, session_cls: Mock
+    ) -> None:
+        session = session_cls.return_value
+        session.error = None
+        session.is_running = True
+        session.attach_stdio.return_value = True
+
+        result = CommandExecutor("auto").open_terminal()
+
+        self.assertEqual(result.exit_code, 0)
+        session.terminate.assert_called_once_with()
 
     @patch("terminalrunner.runner.sys.platform", "win32")
     @patch("terminalrunner.runner.subprocess.run")
@@ -162,18 +187,20 @@ class CommandExecutorTests(unittest.TestCase):
         self.assertIn("[Console]::WriteLine()", handler)
 
     @patch("terminalrunner.runner.sys.platform", "win32")
-    @patch("terminalrunner.runner.subprocess.run")
-    def test_open_terminal_forwards_cwd_when_provided(self, run: Mock) -> None:
-        run.return_value = subprocess.CompletedProcess([], 0)
+    @patch("terminalrunner.runner.PtySession")
+    def test_open_terminal_forwards_cwd_when_provided(
+        self, session_cls: Mock
+    ) -> None:
+        session = session_cls.return_value
+        session.error = None
+        session.exit_code = 0
+        session.attach_stdio.return_value = False
 
         result = CommandExecutor("auto").open_terminal(cwd="C:/temp")
 
         self.assertEqual(result.exit_code, 0)
-        run.assert_called_once_with(
-            ["cmd.exe", "/d", "/k", "echo Type exit to return to TerminalRunner."],
-            cwd="C:/temp",
-            check=False,
-        )
+        session_cls.assert_called_once()
+        self.assertEqual(session_cls.call_args.kwargs["cwd"], "C:/temp")
 
     @patch("terminalrunner.runner.PtySession")
     def test_start_pty_session_forwards_cwd(self, session_cls: Mock) -> None:

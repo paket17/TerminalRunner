@@ -103,19 +103,20 @@ class PtySession:
     def wait(self, timeout: float | None = None) -> bool:
         return self._done_event.wait(timeout=timeout)
 
-    def attach_stdio(self) -> bool:
+    def attach_stdio(self, *, show_banner: bool = True) -> bool:
         """Attach host terminal stdio to this PTY session.
 
         Returns True if detached with Ctrl+D while still running,
         or False if the process has finished.
         """
         try:
-            header_note = (
-                "Ctrl+D to detach" if self.is_running else "finished"
-            )
-            self._write_stdout(
-                f"\r\n[TerminalRunner: {self.command.title} — {header_note}]\r\n"
-            )
+            if show_banner:
+                header_note = (
+                    "Ctrl+D to detach" if self.is_running else "finished"
+                )
+                self._write_stdout(
+                    f"\r\n[TerminalRunner: {self.command.title} — {header_note}]\r\n"
+                )
             with self._lock:
                 replay = "".join(self._buffer)
                 if replay:
@@ -133,6 +134,8 @@ class PtySession:
                     with self._lock:
                         self._on_chunk = None
 
+            if detached:
+                self._write_stdout("\r\n")
             if detached and self.is_running:
                 return True
 

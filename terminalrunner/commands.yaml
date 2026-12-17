@@ -1,23 +1,15 @@
 shell: auto
 
 commands:
-  - title: Test commands
+  - title: Built-in examples
 
-  - title: Python version
-    description: Prints the Python version.
-    command: py --version
+  - title: Current user
+    description: Prints the current OS user name.
+    command: whoami
 
-  - title: Windows shell example
-    description: Runs in Windows cmd.exe and expands the current user name.
-    command: 'echo Windows user: %USERNAME%'
-
-  - title: Linux shell example
-    description: Runs in Linux /bin/sh and expands the current user name.
-    command: 'echo Linux user: $USER'
-
-  - title: PowerShell example
-    description: Runs a PowerShell command explicitly (or set shell to pwsh at the top).
-    command: 'pwsh -NoProfile -Command "Write-Host ''PowerShell user:'' $env:USERNAME"'
+  - title: Host name
+    description: Prints the machine host name.
+    command: hostname
 
   - title: Chained commands
     description: Uses YAML folded scalar (>) to combine steps with &&.
@@ -27,8 +19,18 @@ commands:
 
   - title: Quotes and symbols
     description: Prints text with quotes, colons, and hashes without YAML issues.
-    command: 'py -c "print(''Status: ok #1'')"'
+    command: 'echo "Status: ok #1"'
+
+  - title: Confirmed action
+    description: Prompts for confirmation before running.
+    command: echo Confirmed and executed
+    confirm: true
+
+  - title: Background task
+    description: Runs in the background by default on Enter (press b to run in terminal).
+    command: timeout /t 5 /nobreak >nul && echo Background task finished
+    background: true
 
   - title: Expected failure
     description: Exits with code 1 to verify failure and exit code reporting.
-    command: 'py -c "raise SystemExit(1)"'
+    command: exit 1

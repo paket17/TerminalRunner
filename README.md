@@ -50,7 +50,7 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 | `Ctrl+D` | Open terminal (or sessions list when background commands are running) |
 | `Ctrl+Q` | Quit application (prompts before terminating active background commands) |
 
-`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background commands are running or when the `F3` Sessions panel is open. When one or more background commands are running, `Ctrl+D` opens the `F3` Sessions panel so you can attach to a session, stop/clear buffers, or click **New terminal** to open a plain shell. In `pwsh`, `powershell`, and POSIX shells, press `Ctrl+D` or type `exit` to return to TerminalRunner; in `cmd.exe`, type `exit`.
+`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background commands are running or when the `F3` Sessions panel is open. When one or more background commands are running, `Ctrl+D` opens the `F3` Sessions panel so you can attach to a session, stop/clear buffers, or click **New terminal** to open a plain shell. Press `Ctrl+D` or type `exit` in the opened shell to return to TerminalRunner.
 
 In the `F1` info view, the command list is replaced with full details, while the bottom pane displaying the description and command remains visible.
 

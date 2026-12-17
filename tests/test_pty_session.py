@@ -25,7 +25,7 @@ class FakePtyProcess:
         del size
         if self._chunks:
             return self._chunks.pop(0)
-        self._gate.wait(timeout=2.0)
+        self._gate.wait(timeout=10.0)
         self._alive = False
         raise EOFError("Pty is closed")
 
@@ -160,7 +160,7 @@ class PtySessionTests(unittest.TestCase):
             def read(self, size: int = 1024) -> str:
                 del size
                 self._alive = False
-                self._gate.wait(timeout=2.0)
+                self._gate.wait(timeout=10.0)
                 raise EOFError("Pty is closed")
 
             def close(self, force: bool = False) -> None:
@@ -206,7 +206,7 @@ class PtySessionTests(unittest.TestCase):
             def read(self, size: int = 1024) -> str:
                 del size
                 self._alive = False
-                self._gate.wait(timeout=2.0)
+                self._gate.wait(timeout=10.0)
                 raise EOFError("Pty is closed")
 
             def close(self, force: bool = False) -> None:
