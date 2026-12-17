@@ -7,7 +7,11 @@ name = "terminalrunner"
 version = "1.0"
 description = "TUI launcher for configured terminal commands"
 requires-python = ">=3.11"
-dependencies = ["PyYAML>=6.0.3,<7", "textual[syntax]>=8.2.8,<9"]
+dependencies = [
+    "PyYAML>=6.0.3,<7",
+    "textual[syntax]>=8.2.8,<9",
+    "pywinpty>=2.0; sys_platform == 'win32'",
+]
 
 [project.optional-dependencies]
 dev = ["build>=1.2,<2", "mypy>=1.13,<2", "ruff>=0.9,<1", "types-PyYAML>=6.0,<7", "pyinstaller>=6.11,<7; sys_platform == 'win32'"]

@@ -65,19 +65,21 @@ version_info = VSVersionInfo(
 )
 
 yaml_datas, yaml_binaries, yaml_hiddenimports = collect_all("tree_sitter_yaml")
+winpty_datas, winpty_binaries, winpty_hiddenimports = collect_all("winpty")
 datas = (
     collect_data_files("terminalrunner")
     + collect_data_files("textual", includes=["tree-sitter/highlights/yaml.scm"])
     + yaml_datas
+    + winpty_datas
 )
 
 
 a = Analysis(
     ["terminalrunner\\__main__.py"],
     pathex=[],
-    binaries=yaml_binaries,
+    binaries=yaml_binaries + winpty_binaries,
     datas=datas,
-    hiddenimports=yaml_hiddenimports,
+    hiddenimports=yaml_hiddenimports + winpty_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

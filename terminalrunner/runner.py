@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import textwrap
 
 from .models import CommandDefinition
+from .pty_session import PtySession
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,21 @@ class CommandExecutor:
             print(message, flush=True)
             return CommandResult(error=message)
         return CommandResult(exit_code=completed.returncode)
+
+    def start_pty_session(
+        self,
+        command: CommandDefinition,
+        session_id: int,
+        *,
+        on_exit: Callable[[PtySession], None] | None = None,
+    ) -> PtySession:
+        arguments = self._build_command_arguments(command.command)
+        return PtySession(
+            session_id=session_id,
+            command=command,
+            argv=arguments,
+            on_exit=on_exit,
+        )
 
     def resolve_shell(self) -> str:
         if self.shell != "auto":

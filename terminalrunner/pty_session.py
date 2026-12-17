@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+from datetime import datetime
+from threading import Event, Lock, Thread
+import time
+
+from ._pty_platform import (
+    PtyProcessProtocol,
+    bridge_console_input,
+    reset_host_terminal,
+    spawn_pty_process,
+    terminal_dimensions,
+    wait_for_return_key,
+    write_host_stdout,
+)
+from .models import CommandDefinition
+
+MAX_BUFFER_CHARS = 512_000
+
+
+class PtySession:
+    """Manages a command running in a PTY with buffered output and attach/detach."""
+
+    def __init__(
+        self,
+        session_id: int,
+        command: CommandDefinition,
+        argv: list[str],
+        *,
+        on_exit: Callable[[PtySession], None] | None = None,
+        spawner: Callable[[list[str], tuple[int, int]], PtyProcessProtocol] = (
+            spawn_pty_process
+        ),
+    ) -> None:
+        self.id = session_id
+        self.command = command
+        self.argv = argv
+        self.started_at = datetime.now()
+        self.finished_at: datetime | None = None
+        self.exit_code: int | None = None
+        self.error: str | None = None
+
+        self._on_exit = on_exit
+        self._lock = Lock()
+        self._buffer: deque[str] = deque()
+        self._buffer_chars = 0
+        self._on_chunk: Callable[[str], None] | None = None
+        self._done_event = Event()
+        self._proc: PtyProcessProtocol | None = None
+
+        try:
+            self._proc = spawner(argv, terminal_dimensions())
+        except OSError as error:
+            self.error = f"Unable to start '{command.command}': {error}"
+            self.finished_at = datetime.now()
+            self._done_event.set()
+            return
+
+        Thread(target=self._read_loop, daemon=True).start()
+
+    @property
+    def is_running(self) -> bool:
+        return not self._done_event.is_set()
+
+    def buffered_output(self) -> str:
+        with self._lock:
+            return "".join(self._buffer)
+
+    def append_output(self, chunk: str) -> None:
+        if not chunk:
+            return
+        listener: Callable[[str], None] | None
+        with self._lock:
+            self._buffer.append(chunk)
+            self._buffer_chars += len(chunk)
+            while self._buffer_chars > MAX_BUFFER_CHARS and self._buffer:
+                self._buffer_chars -= len(self._buffer.popleft())
+            listener = self._on_chunk
+        if listener is not None:
+            listener(chunk)
+
+    def terminate(self) -> None:
+        proc = self._proc
+        if proc is None or not self.is_running:
+            return
+        try:
+            proc.terminate(force=True)
+        except OSError:
+            pass
+        self._done_event.wait(timeout=1.0)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._done_event.wait(timeout=timeout)
+
+    def attach_stdio(self) -> bool:
+        """Attach host terminal stdio to this PTY session.
+
+        Returns True if detached with Ctrl+D while still running,
+        or False if the process has finished.
+        """
+        try:
+            header_note = (
+                "Ctrl+D to detach" if self.is_running else "finished"
+            )
+            self._write_stdout(
+                f"\r\n[TerminalRunner: {self.command.title} — {header_note}]\r\n"
+            )
+            with self._lock:
+                replay = "".join(self._buffer)
+                if replay:
+                    self._write_stdout(replay)
+                running = self.is_running
+                if running:
+                    self._on_chunk = self._write_stdout
+
+            detached = False
+            if running:
+                self._set_winsize(*terminal_dimensions())
+                try:
+                    detached = self._bridge_input()
+                finally:
+                    with self._lock:
+                        self._on_chunk = None
+
+            if detached and self.is_running:
+                return True
+
+            self._done_event.wait(timeout=1.0)
+            self._write_finished_banner()
+            self._wait_for_keypress()
+            return False
+        finally:
+            reset_host_terminal()
+
+    def _read_loop(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        try:
+            while True:
+                try:
+                    chunk = proc.read(4096)
+                except (EOFError, OSError):
+                    break
+                if not chunk:
+                    break
+                self.append_output(chunk)
+        finally:
+            self._finalize_process(proc)
+
+    def _finalize_process(self, proc: PtyProcessProtocol) -> None:
+        while proc.isalive():
+            time.sleep(0.02)
+        self.exit_code = proc.exitstatus if proc.exitstatus is not None else 0
+        self.finished_at = datetime.now()
+        self._done_event.set()
+        try:
+            proc.close()
+        except OSError:
+            pass
+        if self._on_exit is not None:
+            self._on_exit(self)
+
+    def _write_finished_banner(self) -> None:
+        status = (
+            self.error
+            if self.error is not None
+            else f"Exited with code {self.exit_code}"
+        )
+        self._write_stdout(f"\r\n[{status} — Press Enter or Ctrl+D to return]\r\n")
+
+    def _set_winsize(self, rows: int, cols: int) -> None:
+        proc = self._proc
+        if proc is None or not self.is_running:
+            return
+        try:
+            proc.setwinsize(rows, cols)
+        except OSError:
+            pass
+
+    def _send_input(self, text: str) -> None:
+        proc = self._proc
+        if proc is None or not self.is_running:
+            return
+        try:
+            proc.write(text)
+        except (EOFError, OSError):
+            pass
+
+    def _bridge_input(self) -> bool:
+        return bridge_console_input(
+            self._done_event, self._send_input, self._set_winsize
+        )
+
+    @staticmethod
+    def _wait_for_keypress() -> None:
+        wait_for_return_key()
+
+    @staticmethod
+    def _write_stdout(text: str) -> None:
+        write_host_stdout(text)

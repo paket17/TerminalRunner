@@ -37,15 +37,17 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Run selected command |
+| `Enter` | Run selected command (press `Ctrl+D` anytime to detach to background) |
+| `b` | Run selected command directly in background |
 | `F1` | Open or close the command details popup |
 | `F2` | Open or close the configuration editor |
+| `F3` | Open or close the background sessions panel |
 | `Ctrl+S` | Save configuration and reload commands (inside the editor) |
-| `Esc` | Close the command details popup or configuration editor |
-| `Ctrl+D` | Open an interactive terminal in the configured shell |
-| `Ctrl+Q` | Quit application |
+| `Esc` | Close the active panel |
+| `Ctrl+D` | Open terminal (shell when no sessions, direct attach when 1, sessions list when 2+) |
+| `Ctrl+Q` | Quit application (prompts before terminating active background commands) |
 
-`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`). In `pwsh`, `powershell`, and POSIX shells, press `Ctrl+D` or type `exit` to return to TerminalRunner; in `cmd.exe`, type `exit`.
+`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background sessions are active or when the `F3` Sessions panel is open. When 1 background or buffered session exists, `Ctrl+D` attaches directly to it; when 2 or more exist, it opens the `F3` Sessions panel to choose which one to attach to or stop/clear one or all finished buffers. In `pwsh`, `powershell`, and POSIX shells, press `Ctrl+D` or type `exit` to return to TerminalRunner; in `cmd.exe`, type `exit`.
 
 In the `F1` info view, the command list is replaced with full details, while the bottom pane displaying the description and command remains visible.
 

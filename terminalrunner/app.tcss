@@ -20,7 +20,7 @@ Screen, #command-list, #command-info, #config-editor-input {
 
 #body {
     height: 1fr;
-    padding: 1;
+    padding: 1 1 0 1;
 }
 
 #body.is-editing {
@@ -111,6 +111,15 @@ Screen, #command-list, #command-info, #config-editor-input {
     color: $primary;
 }
 
+.command-button.is-running {
+    color: $warning;
+}
+
+.command-button.is-selected.is-running {
+    color: $warning;
+    text-style: bold;
+}
+
 .command-separator, .command-separator:disabled {
     color: $primary;
     content-align: center middle;
@@ -126,9 +135,10 @@ Screen, #command-list, #command-info, #config-editor-input {
 
 #command-info {
     width: 100%;
-    height: 100%;
-    padding: 1 2;
+    height: 1fr;
+    padding: 0 2;
     border: round $primary;
+    border-bottom: none;
     background: $surface;
     overflow-y: auto;
 }
@@ -150,11 +160,6 @@ Screen, #command-list, #command-info, #config-editor-input {
 }
 
 .info-label {
-    margin-top: 1;
-    color: $text-muted;
-}
-
-.help-hint {
     margin-top: 1;
     color: $text-muted;
 }
@@ -193,9 +198,18 @@ Screen, #command-list, #command-info, #config-editor-input {
     text-overflow: ellipsis;
 }
 
+#config-editor-container {
+    width: 100%;
+    height: 1fr;
+    padding: 0 2;
+    border: round $primary;
+    border-bottom: none;
+    background: $surface;
+}
+
 #config-editor-input {
     height: 1fr;
-    border: round $primary;
+    border: none;
     background: $surface;
 }
 
@@ -214,18 +228,33 @@ Screen, #command-list, #command-info, #config-editor-input {
     color: $text;
 }
 
-#config-editor-hint {
-    width: 1fr;
-    height: 1;
-    color: $text-muted;
-    text-align: right;
-    text-wrap: nowrap;
-    text-overflow: ellipsis;
-}
-
-ConfirmDiscardDialog {
+ConfirmDialog {
     align: center middle;
     background: $background 60%;
+}
+
+#sessions-panel {
+    width: 1fr;
+    height: 100%;
+}
+
+#sessions-container {
+    width: 100%;
+    height: 1fr;
+    padding: 1 2 0 2;
+    border: round $primary;
+    border-bottom: none;
+    background: $surface;
+}
+
+#sessions-list {
+    height: 1fr;
+    border: none;
+    background: $surface;
+}
+
+#sessions-footer {
+    height: 1;
 }
 
 #confirm-dialog {
@@ -308,4 +337,11 @@ FooterKey {
     .footer-key--key {
         color: $primary;
     }
+}
+
+Footer .footer-separator {
+    width: auto;
+    height: 1;
+    color: $text-muted;
+    margin: 0 1 0 0;
 }
