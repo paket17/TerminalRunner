@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -338,7 +338,11 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
                 str(app.query_one("#status-message").render()),
                 "❌ Build Project: View command output in the terminal.",
             )
-            self.assertEqual(str(app.query_one("#status-time").render()), "🕒 09:31:00")
+            self.assertEqual(
+                str(app.query_one("#command-timing").render()),
+                "Started  09:30:00\nDuration 00:01:00\nFinished 09:31:00",
+            )
+            self.assertEqual(app.query_one("#status-bar").region.height, 2)
             self.assertEqual(app.title, "❌ TerminalRunner")
 
     async def test_marks_launch_error_and_success_in_status(self) -> None:
@@ -496,10 +500,11 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test():
             with patch.object(app, "suspend") as suspend:
                 app.action_run_selected()
-            self.assertEqual(
-                str(app.query_one("#status-time").render())[:2],
-                "🕒 ",
-            )
+            time_lines = str(app.query_one("#command-timing").render()).splitlines()
+            self.assertEqual(len(time_lines), 3)
+            self.assertTrue(time_lines[0].startswith("Started "))
+            self.assertTrue(time_lines[1].startswith("Duration "))
+            self.assertTrue(time_lines[2].startswith("Finished "))
             selected_command = app._selected_command()
             assert selected_command is not None
             tooltip = str(app.query_one("#status-message").tooltip or "")
@@ -507,7 +512,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Finished ", tooltip)
             self.assertIn("Duration ", tooltip)
             self.assertNotIn(selected_command.description, tooltip)
-            self.assertEqual(app.query_one("#status-time").tooltip, tooltip)
+            self.assertEqual(app.query_one("#command-timing").tooltip, tooltip)
             self.assertEqual(app.title, "✅ TerminalRunner")
             self.assertEqual(
                 str(app.query_one("#status-message").render()),
@@ -1018,6 +1023,18 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
                 "First: Running in background",
                 str(app.query_one("#status-message", Static).render()),
             )
+            running_time = str(
+                app.query_one("#command-timing", Static).render()
+            ).splitlines()
+            self.assertEqual(len(running_time), 3)
+            self.assertTrue(running_time[0].startswith("Started "))
+            self.assertTrue(running_time[1].startswith("Duration "))
+            self.assertEqual(running_time[2], "Finished         ")
+            sessions_list = app.query_one("#sessions-list", OptionList)
+            self.assertEqual(
+                str(sessions_list.get_option_at_index(0).prompt),
+                "⏳  First",
+            )
             await pilot.press("down")
             self.assertEqual(
                 str(app.query_one("#command-summary-description", Static).render()),
@@ -1372,7 +1389,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(app.working_directory)
             self.assertEqual(
                 str(app.query_one("#commands-title", Static).render()),
-                f"Commands — Working dir: {Path.cwd()}",
+                f"Working dir: {Path.cwd()}",
             )
 
     async def test_f5_reloads_external_changes_and_preserves_catalog_on_error(
@@ -1520,7 +1537,18 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             fake_proc.release()
             app.sessions[0].wait(timeout=2.0)
             await pilot.pause()
-            self.assertIn("✅", str(sessions_list.get_option_at_index(0).prompt))
+            self.assertEqual(
+                str(sessions_list.get_option_at_index(0).prompt),
+                "✅  Beta",
+            )
+            finished_time = str(
+                app.query_one("#command-timing", Static).render()
+            ).splitlines()
+            self.assertEqual(len(finished_time), 3)
+            self.assertTrue(finished_time[0].startswith("Started "))
+            self.assertTrue(finished_time[1].startswith("Duration "))
+            self.assertTrue(finished_time[2].startswith("Finished "))
+            self.assertNotEqual(finished_time[2], "Finished         ")
 
             await pilot.press("escape")
             await pilot.pause()
@@ -1530,3 +1558,45 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause()
             self.assertFalse(app.query_one("#command-filter-bar").display)
+
+    async def test_running_command_duration_updates_live_and_stops_on_exit(
+        self,
+    ) -> None:
+        config_path = Path(self.tempdir.name) / "commands.yaml"
+        config_path.write_text(
+            "commands:\n  - title: First\n    command: echo 1\n",
+            encoding="utf-8",
+        )
+        app = TerminalRunnerApp(config_path=config_path, state_path=self.state_path)
+        fake = FakePtyProcess(["out\r\n"], exitstatus=0)
+
+        def start_session(
+            command: CommandDefinition,
+            session_id: int,
+            *,
+            on_exit: Callable[[PtySession], None] | None = None,
+        ) -> PtySession:
+            return PtySession(
+                session_id,
+                command,
+                ["cmd", "/c", command.command],
+                spawner=lambda _argv, _dim: fake,
+                on_exit=on_exit,
+            )
+
+        app.executor.start_pty_session = Mock(side_effect=start_session)  # type: ignore[method-assign]
+
+        async with app.run_test() as pilot:
+            await pilot.press("b")
+            await pilot.pause()
+            self.assertIsNotNone(app._timing_timer)
+            session = app.sessions[0]
+            session.started_at = datetime.now() - timedelta(seconds=5)
+            app._refresh_running_timing()
+            lines = str(app.query_one("#command-timing", Static).render()).splitlines()
+            self.assertEqual(lines[1], "Duration 00:00:05")
+
+            fake.release()
+            session.wait(timeout=2.0)
+            await pilot.pause()
+            self.assertIsNone(app._timing_timer)

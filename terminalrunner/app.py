@@ -1,6 +1,6 @@
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import cycle
 import math
 from pathlib import Path
@@ -395,25 +395,12 @@ class SessionsPanel(Vertical):
     @staticmethod
     def _format_session(session: PtySession) -> str:
         if session.is_running:
-            return (
-                f"⏳  {session.command.title}  "
-                f"(running since {session.started_at:%H:%M:%S})"
-            )
-        finished = (
-            f"{session.finished_at:%H:%M:%S}" if session.finished_at else "--:--:--"
-        )
-        duration = (
-            str(session.finished_at - session.started_at).split(".", maxsplit=1)[0]
-            if session.finished_at is not None
-            else "--:--:--"
-        )
-        if session.error is not None:
-            return f"❌  {session.command.title}  (error | {duration} | {finished})"
-        marker = "✅" if session.exit_code == 0 else "❌"
-        return (
-            f"{marker}  {session.command.title}  "
-            f"(exit {session.exit_code} | {duration} | {finished})"
-        )
+            marker = "⏳"
+        elif session.error is not None or session.exit_code != 0:
+            marker = "❌"
+        else:
+            marker = "✅"
+        return f"{marker}  {session.command.title}"
 
     def on_option_list_option_highlighted(
         self, event: OptionList.OptionHighlighted
@@ -596,8 +583,12 @@ class TerminalRunnerApp(App[None]):
         self.command_rows = 0
         self.command_layout_ready = False
         self._theme_restore_timer: Timer | None = None
+        self._timing_timer: Timer | None = None
+        self._active_timing_session_id: int | None = None
         self.configuration_error: str | None = None
-        self._saved_status: tuple[str, str, str | None, str | None] | None = None
+        self._saved_status: (
+            tuple[str, str, str, str | None, str | None, int | None] | None
+        ) = None
         self._editor_has_read_error = False
         self.sessions: list[PtySession] = []
         self._next_session_id = 1
@@ -658,7 +649,7 @@ class TerminalRunnerApp(App[None]):
                 self.action_close_config_editor,
                 self._on_editor_dirty_change,
             )
-        with Vertical(id="command-summary"):
+        with Horizontal(id="command-summary"):
             with Vertical(id="command-summary-content"):
                 with Horizontal(classes="command-summary-row"):
                     yield Static("Description", classes="command-summary-label")
@@ -666,6 +657,7 @@ class TerminalRunnerApp(App[None]):
                 with Horizontal(classes="command-summary-row"):
                     yield Static("$", classes="command-summary-label command-prompt")
                     yield Static("", id="command-summary-command")
+            yield Static("", id="command-timing")
         with Horizontal(id="status-bar"):
             with Vertical(id="status"):
                 with Horizontal(id="status-line"):
@@ -733,6 +725,8 @@ class TerminalRunnerApp(App[None]):
     def on_unmount(self) -> None:
         if self._theme_restore_timer is not None:
             self._theme_restore_timer.stop()
+        if self._timing_timer is not None:
+            self._timing_timer.stop()
         self._terminate_all_sessions()
         save_state(self.state_path, AppState(theme=self.theme))
 
@@ -846,7 +840,11 @@ class TerminalRunnerApp(App[None]):
             return
         self._set_status(
             f"⏳ {command.title}: Running in background",
+            timing_text=self._format_timing_text(
+                session.started_at, None, is_running=True
+            ),
             tooltip=command.description,
+            timing_session_id=session.id,
         )
 
     def action_set_working_directory(self) -> None:
@@ -877,7 +875,7 @@ class TerminalRunnerApp(App[None]):
         except NoMatches:
             return
         current_dir = self.working_directory or Path.cwd()
-        title.update(f"Commands — Working dir: {current_dir}")
+        title.update(f"Working dir: {current_dir}")
 
     async def action_open_filter(self) -> None:
         if self.configuration_error or self._panel_is_open():
@@ -1292,23 +1290,58 @@ class TerminalRunnerApp(App[None]):
         marker = "❌" if is_error else "✅"
         hint = "View command output in the terminal."
         label = f"{title}: {hint}" if title else hint
-        time_text = f"🕒 {finished_at:%H:%M:%S}" if finished_at else ""
+        timing_text = self._format_timing_text(started_at, finished_at)
         tooltip = self._format_timing_tooltip(started_at, finished_at) or description
         self._set_status(
             message=f"{marker} {label}",
-            time_text=time_text,
+            timing_text=timing_text,
             tooltip=tooltip,
             status_class="status-error" if is_error else "status-success",
         )
         self._set_window_title(f"{marker} {self.APP_NAME}")
 
     @staticmethod
+    def _format_duration(started_at: datetime, finished_at: datetime) -> str:
+        delta = max(finished_at - started_at, timedelta(0))
+        total_seconds = int(delta.total_seconds())
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    @classmethod
+    def _format_timing_text(
+        cls,
+        started_at: datetime | None,
+        finished_at: datetime | None,
+        *,
+        is_running: bool = False,
+    ) -> str:
+        if started_at is None and finished_at is None:
+            return ""
+        start_value = f"{started_at:%H:%M:%S}" if started_at is not None else " " * 8
+        if started_at is not None and (finished_at is not None or is_running):
+            end_time = finished_at if finished_at is not None else datetime.now()
+            duration_value = cls._format_duration(started_at, end_time)
+        else:
+            duration_value = " " * 8
+        finish_value = (
+            f"{finished_at:%H:%M:%S}" if finished_at is not None else " " * 8
+        )
+        return "\n".join(
+            (
+                f"Started  {start_value}",
+                f"Duration {duration_value}",
+                f"Finished {finish_value}",
+            )
+        )
+
+    @classmethod
     def _format_timing_tooltip(
-        started_at: datetime | None, finished_at: datetime | None
+        cls, started_at: datetime | None, finished_at: datetime | None
     ) -> str | None:
         if started_at is None or finished_at is None:
             return None
-        duration = str(finished_at - started_at).split(".", maxsplit=1)[0]
+        duration = cls._format_duration(started_at, finished_at)
         return (
             f"Started {started_at:%H:%M:%S} | "
             f"Finished {finished_at:%H:%M:%S} | "
@@ -1321,10 +1354,17 @@ class TerminalRunnerApp(App[None]):
         time_text: str = "",
         tooltip: str | None = None,
         status_class: str | None = None,
+        timing_text: str = "",
+        timing_session_id: int | None = None,
     ) -> None:
+        self._set_timing_session(timing_session_id)
         status_time = self.query_one("#status-time", Static)
         status_time.update(time_text)
         status_time.tooltip = tooltip
+
+        command_timing = self.query_one("#command-timing", Static)
+        command_timing.update(timing_text)
+        command_timing.tooltip = tooltip
 
         status = self.query_one("#status-message", Static)
         status.update(message)
@@ -1335,6 +1375,41 @@ class TerminalRunnerApp(App[None]):
             status.add_class(status_class)
 
         self.query_one("#status-line", Horizontal).display = bool(message)
+
+    def _set_timing_session(self, session_id: int | None) -> None:
+        self._active_timing_session_id = session_id
+        if session_id is None:
+            if self._timing_timer is not None:
+                self._timing_timer.stop()
+                self._timing_timer = None
+            return
+        if self._timing_timer is None:
+            self._timing_timer = self.set_interval(1.0, self._refresh_running_timing)
+
+    def _refresh_running_timing(self) -> None:
+        if self._active_timing_session_id is None:
+            self._set_timing_session(None)
+            return
+        if self._config_editor_is_open() or self._command_info_is_open():
+            return
+        session = next(
+            (
+                item
+                for item in self.sessions
+                if item.id == self._active_timing_session_id
+            ),
+            None,
+        )
+        if session is None or not session.is_running:
+            self._set_timing_session(None)
+            return
+        try:
+            command_timing = self.query_one("#command-timing", Static)
+        except NoMatches:
+            return
+        command_timing.update(
+            self._format_timing_text(session.started_at, None, is_running=True)
+        )
 
     def _select_index(self, index: int) -> None:
         if self.commands[index].is_separator:
@@ -1380,13 +1455,14 @@ class TerminalRunnerApp(App[None]):
         if session.is_running:
             self._set_status(
                 f"⏳ {session.command.title}: Running in background",
-                time_text=f"🕒 {session.started_at:%H:%M:%S}",
+                timing_text=self._format_timing_text(
+                    session.started_at, None, is_running=True
+                ),
                 tooltip=session.command.description,
+                timing_session_id=session.id,
             )
             return
-        time_text = (
-            f"🕒 {session.finished_at:%H:%M:%S}" if session.finished_at else ""
-        )
+        timing_text = self._format_timing_text(session.started_at, session.finished_at)
         tooltip = (
             self._format_timing_tooltip(session.started_at, session.finished_at)
             or session.command.description
@@ -1394,7 +1470,7 @@ class TerminalRunnerApp(App[None]):
         if session.error is not None:
             self._set_status(
                 f"❌ {session.command.title}: {session.error}",
-                time_text=time_text,
+                timing_text=timing_text,
                 tooltip=tooltip,
                 status_class="status-error",
             )
@@ -1403,7 +1479,7 @@ class TerminalRunnerApp(App[None]):
         marker = "❌" if is_error else "✅"
         self._set_status(
             f"{marker} {session.command.title}: Exited with code {session.exit_code}",
-            time_text=time_text,
+            timing_text=timing_text,
             tooltip=tooltip,
             status_class="status-error" if is_error else "status-success",
         )
@@ -1608,8 +1684,12 @@ class TerminalRunnerApp(App[None]):
             self._refresh_sessions_ui()
             self._set_window_title(self.APP_NAME)
             self._set_status(
-                f"⏸ {session.command.title}: Running in background (Ctrl+D to attach)",
+                f"⏳ {session.command.title}: Running in background (Ctrl+D to attach)",
+                timing_text=self._format_timing_text(
+                    session.started_at, None, is_running=True
+                ),
                 tooltip=session.command.description,
+                timing_session_id=session.id,
             )
             return
 
@@ -1640,7 +1720,7 @@ class TerminalRunnerApp(App[None]):
                 now = session.finished_at or datetime.now()
                 self._set_status(
                     f"⏹ {session.command.title}: Stopped",
-                    time_text=f"🕒 {now:%H:%M:%S}",
+                    timing_text=self._format_timing_text(session.started_at, now),
                     tooltip=self._format_timing_tooltip(session.started_at, now)
                     or session.command.description,
                 )
@@ -1735,9 +1815,12 @@ class TerminalRunnerApp(App[None]):
         ):
             self._set_status("  ")
 
-    def _capture_status(self) -> tuple[str, str, str | None, str | None]:
+    def _capture_status(
+        self,
+    ) -> tuple[str, str, str, str | None, str | None, int | None]:
         status = self.query_one("#status-message", Static)
         status_time = self.query_one("#status-time", Static)
+        command_timing = self.query_one("#command-timing", Static)
         status_class: str | None = None
         if status.has_class("status-success"):
             status_class = "status-success"
@@ -1747,19 +1830,30 @@ class TerminalRunnerApp(App[None]):
         return (
             str(status.render()),
             str(status_time.render()),
+            str(command_timing.render()),
             tooltip,
             status_class,
+            self._active_timing_session_id,
         )
 
     def _restore_status(self) -> None:
         if self._saved_status is None:
             return
-        message, time_text, tooltip, status_class = self._saved_status
+        (
+            message,
+            time_text,
+            timing_text,
+            tooltip,
+            status_class,
+            timing_session_id,
+        ) = self._saved_status
         self._set_status(
             message,
             time_text=time_text,
             tooltip=tooltip,
             status_class=status_class,
+            timing_text=timing_text,
+            timing_session_id=timing_session_id,
         )
         self._saved_status = None
 
