@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from itertools import cycle
@@ -6,11 +6,12 @@ import math
 from pathlib import Path
 import sys
 from threading import Event, Thread
-from typing import Literal
+from typing import Any, Literal
 
-from textual.app import App, ComposeResult
+from textual.command import CommandList, CommandPalette
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.events import (
     Click,
@@ -21,10 +22,18 @@ from textual.events import (
     MouseScrollUp,
     Resize,
 )
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Button, Footer, Input, OptionList, Static, TextArea
+from textual.widgets import (
+    Button,
+    Footer,
+    Input,
+    Markdown,
+    OptionList,
+    Static,
+    TextArea,
+)
 from textual.widgets._footer import FooterKey
 from textual.widgets.option_list import Option
 
@@ -40,6 +49,67 @@ from .models import CommandCatalog, CommandDefinition
 from .pty_session import PtySession
 from .runner import CommandExecutor, CommandResult
 from .state import AppState, default_state_path, load_state, save_state
+
+
+def _load_readme_text(filename: str = "README.md") -> str:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / filename)
+    module_dir = Path(__file__).resolve().parent
+    candidates.append(module_dir.parent / filename)
+    candidates.append(module_dir / filename)
+    for path in candidates:
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    return f"{filename} not found."
+
+
+class CompactCommandPalette(CommandPalette):
+    def on_mount(self) -> None:
+        try:
+            self.query_one("#--input").display = False
+        except NoMatches:
+            pass
+        command_list = self.query_one(CommandList)
+        command_list.can_focus = True
+        command_list.focus()
+
+
+class AppInfoPanel(Vertical):
+    def __init__(self, on_close: Callable[[], None]) -> None:
+        super().__init__(id="app-info-panel")
+        self.on_close = on_close
+        self._loaded_filename: str | None = None
+        self.display = False
+
+    def compose(self) -> ComposeResult:
+        yield Static("App info", classes="panel-title")
+        with Vertical(id="app-info-container"):
+            with VerticalScroll(id="app-info-scroll"):
+                yield Markdown("", id="app-info-markdown", open_links=False)
+            yield Button("Close", id="app-info-close", classes="close-button")
+
+    def ensure_loaded(self, filename: str = "README.md") -> None:
+        if self._loaded_filename == filename:
+            return
+        self._loaded_filename = filename
+        self.query_one("#app-info-markdown", Markdown).update(
+            _load_readme_text(filename)
+        )
+        self.query_one("#app-info-scroll", VerticalScroll).scroll_home(animate=False)
+
+    def on_markdown_link_clicked(self, event: Markdown.LinkClicked) -> None:
+        if event.href in {"README.md", "README.ru.md"}:
+            self.ensure_loaded(event.href)
+        elif event.href.startswith(("http://", "https://")):
+            self.app.open_url(event.href)
+        event.stop()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "app-info-close":
+            self.on_close()
+            event.stop()
 
 
 class CommandInfoPanel(Vertical):
@@ -636,6 +706,7 @@ class TerminalRunnerApp(App[None]):
                 )
             yield CommandGrid(id="command-list")
             yield CommandInfoPanel(self.action_close_command_info)
+            yield AppInfoPanel(self.action_close_app_info)
             yield SessionsPanel(
                 self._attach_session_by_id,
                 self._open_new_shell,
@@ -682,6 +753,20 @@ class TerminalRunnerApp(App[None]):
         self._update_command_summary()
         self._refresh_sessions_ui()
         self.command_layout_ready = True
+
+    def action_command_palette(self) -> None:
+        if self.use_command_palette and not isinstance(self.screen, CommandPalette):
+            self.push_screen(CompactCommandPalette(id="--command-palette"))
+
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
+        for command in super().get_system_commands(screen):
+            if command.title in {"Theme", "Quit"}:
+                yield command
+        yield SystemCommand(
+            "App info",
+            "Show application documentation (README)",
+            self.action_show_app_info,
+        )
 
     def check_action(
         self, action: str, parameters: tuple[object, ...]
@@ -966,6 +1051,30 @@ class TerminalRunnerApp(App[None]):
         self._set_active_panel("main")
         self._focus_selected_button()
 
+    def action_show_app_info(self) -> None:
+        if isinstance(self.screen, CommandPalette):
+            self.call_after_refresh(self.action_show_app_info)
+            return
+        if len(self.screen_stack) > 1:
+            return
+        if self._config_editor_is_open():
+            self._leave_config_editor(self.action_show_app_info)
+            return
+        if self._app_info_is_open():
+            self.action_close_app_info()
+            return
+        panel = self.query_one(AppInfoPanel)
+        panel.ensure_loaded()
+        self._set_active_panel("app_info")
+        self.query_one("#app-info-scroll", VerticalScroll).focus()
+
+    def action_close_app_info(self) -> None:
+        if not self._app_info_is_open():
+            return
+        self._set_active_panel("main")
+        if not self.configuration_error:
+            self._focus_selected_button()
+
     def action_toggle_sessions_panel(self) -> None:
         if self._config_editor_is_open():
             self._leave_config_editor(self.action_toggle_sessions_panel)
@@ -1093,6 +1202,8 @@ class TerminalRunnerApp(App[None]):
             self.action_close_sessions_panel()
         elif self._command_info_is_open():
             self.action_close_command_info()
+        elif self._app_info_is_open():
+            self.action_close_app_info()
 
     async def action_reload_config(self) -> None:
         if self._config_editor_is_open() or len(self.screen_stack) != 1:
@@ -1620,9 +1731,16 @@ class TerminalRunnerApp(App[None]):
         except NoMatches:
             return False
 
+    def _app_info_is_open(self) -> bool:
+        try:
+            return self.query_one(AppInfoPanel).display
+        except NoMatches:
+            return False
+
     def _panel_is_open(self) -> bool:
         return (
             self._command_info_is_open()
+            or self._app_info_is_open()
             or self._sessions_panel_is_open()
             or self._config_editor_is_open()
         )
@@ -1767,6 +1885,7 @@ class TerminalRunnerApp(App[None]):
             body.remove_class("is-editing")
 
         self.query_one(CommandInfoPanel).display = panel == "info"
+        self.query_one(AppInfoPanel).display = panel == "app_info"
         self.query_one(SessionsPanel).display = panel == "sessions"
         self.query_one(ConfigEditorPanel).display = panel == "editor"
 
@@ -1786,9 +1905,9 @@ class TerminalRunnerApp(App[None]):
         self.query_one("#commands-title", Static).display = False
         self.query_one("#command-filter-bar", Horizontal).display = False
         self.query_one("#command-list", CommandGrid).display = False
-        if panel == "editor":
+        if panel in {"editor", "app_info"}:
             self.query_one("#command-summary").display = False
-            self.query_one("#status-bar").display = True
+            self.query_one("#status-bar").display = panel == "editor"
         else:
             self.query_one("#command-summary").display = (
                 not self.configuration_error or panel == "sessions"

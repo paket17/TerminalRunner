@@ -8,9 +8,10 @@ from unittest.mock import Mock, patch
 
 from textual.command import CommandPalette
 from textual.events import MouseScrollDown
-from textual.widgets import Button, Input, OptionList, Static, TextArea
+from textual.widgets import Button, Input, Markdown, OptionList, Static, TextArea
 
 from terminalrunner.app import (
+    AppInfoPanel,
     CommandInfoPanel,
     ConfigEditorPanel,
     ConfirmCommandDialog,
@@ -207,6 +208,55 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(command_list.styles.visibility, "visible")
             button = app.query_one("#command-1", Button)
             self.assertTrue(button.visible)
+
+    async def test_command_palette_exposes_only_theme_quit_and_app_info(self) -> None:
+        app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
+
+        async with app.run_test() as pilot:
+            titles = [
+                command.title for command in app.get_system_commands(app.screen)
+            ]
+            self.assertEqual(titles, ["Theme", "Quit", "App info"])
+            await pilot.press("ctrl+p")
+            await asyncio.sleep(0.3)
+            self.assertFalse(app.screen.query_one("#--input").display)
+            await pilot.press("escape")
+            await pilot.pause()
+
+    async def test_app_info_panel_displays_readme_and_closes(self) -> None:
+        app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
+
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+p")
+            await asyncio.sleep(0.5)
+            await pilot.press("ctrl+home", "enter")
+            await asyncio.sleep(0.5)
+            await pilot.pause()
+
+            panel = app.query_one(AppInfoPanel)
+            self.assertTrue(panel.display)
+            self.assertFalse(app.query_one("#command-list").display)
+            self.assertFalse(app.query_one("#command-summary").display)
+            markdown = app.query_one("#app-info-markdown", Markdown)
+            self.assertIn("TerminalRunner", markdown.source)
+            self.assertIn("Quick Start", markdown.source)
+
+            markdown.post_message(Markdown.LinkClicked(markdown, "README.ru.md"))
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            self.assertIn("Быстрый старт", markdown.source)
+
+            markdown.post_message(Markdown.LinkClicked(markdown, "README.md"))
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            self.assertIn("Quick Start", markdown.source)
+
+            await pilot.press("escape")
+            await pilot.pause()
+
+            self.assertFalse(panel.display)
+            self.assertTrue(app.query_one("#command-list").display)
+            self.assertTrue(app.query_one("#command-summary").display)
 
     async def test_resizing_during_command_info_keeps_info_panel_focused(self) -> None:
         app = TerminalRunnerApp(CATALOG_PATH, self.state_path)

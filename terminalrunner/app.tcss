@@ -7,7 +7,7 @@ Screen > .screen--selection {
     color: $text;
 }
 
-Screen, #command-list, #command-info, #config-editor-input {
+Screen, #command-list, #command-info, #app-info-scroll, #config-editor-input {
     scrollbar-size: 1 1;
 }
 
@@ -137,19 +137,35 @@ Screen, #command-list, #command-info, #config-editor-input {
     opacity: 1;
 }
 
-#command-details {
+#command-details, #app-info-panel {
     width: 1fr;
     height: 100%;
 }
 
-#command-info {
+#command-info, #app-info-container {
     width: 100%;
     height: 1fr;
     padding: 0 2;
     border: round $primary;
     border-bottom: none;
     background: $surface;
+}
+
+#command-info {
     overflow-y: auto;
+}
+
+#app-info-scroll {
+    width: 100%;
+    height: 1fr;
+    background: $surface;
+    overflow-y: auto;
+}
+
+#app-info-markdown {
+    margin: 0;
+    padding: 1 0;
+    background: transparent;
 }
 
 #command-info-title {

@@ -69,6 +69,7 @@ winpty_datas, winpty_binaries, winpty_hiddenimports = collect_all("winpty")
 datas = (
     collect_data_files("terminalrunner")
     + collect_data_files("textual", includes=["tree-sitter/highlights/yaml.scm"])
+    + [("README.md", "."), ("README.ru.md", ".")]
     + yaml_datas
     + winpty_datas
 )
