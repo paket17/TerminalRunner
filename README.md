@@ -41,16 +41,17 @@ On Linux, use Linux paths and commands in your `commands.yaml`.
 | `b` | Run selected command directly in background |
 | `/` | Filter commands inline above the list |
 | `w` | Set or reset working directory for commands and `Ctrl+D` |
-| `F1` | Open or close the command details popup |
-| `F2` | Open or close the configuration editor |
-| `F3` | Open or close the background sessions panel |
-| `F5` | Reload `commands.yaml` from disk |
+| `1` / `F1` | Open or close the command details popup |
+| `2` / `F2` | Open or close the configuration editor |
+| `3` / `F3` | Open or close the background sessions panel |
+| `5` / `F5` | Reload `commands.yaml` from disk |
 | `Ctrl+S` | Save configuration and reload commands (inside the editor) |
 | `Esc` | Close the active panel |
-| `Ctrl+D` | Open terminal (or sessions list when background commands are running) |
+| `Ctrl+D` | Open shell (attach directly when 1 background command is running, or open sessions list when 2+ are running) |
+| `Ctrl+T` | Always open a new interactive shell (even when background commands are running) |
 | `Ctrl+Q` | Quit application (prompts before terminating active background commands) |
 
-`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background commands are running or when the `F3` Sessions panel is open. When one or more background commands are running, `Ctrl+D` opens the `F3` Sessions panel so you can attach to a session, stop/clear buffers, or click **New terminal** to open a plain shell. Press `Ctrl+D` or type `exit` in the opened shell to return to TerminalRunner.
+`Ctrl+D` opens an interactive session in the same shell configured for commands (`shell:` in `commands.yaml`) when no background commands are running. When 1 background command is running, `Ctrl+D` attaches directly to it; when 2 or more background commands are running, `Ctrl+D` opens the `3` (`F3`) Sessions panel (sorted with running sessions first, newest at the top) where `Ctrl+D` or `Enter` attaches to the selected session, `x`/`Delete` kills or clears buffers, `c` clears done sessions, and **New shell** (`Ctrl+T`) opens a plain shell. Press `Ctrl+D` or type `exit` in the opened shell to return to TerminalRunner.
 
 In the `F1` info view, the command list is replaced with full details, while the bottom pane displaying the description and command remains visible.
 

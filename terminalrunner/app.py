@@ -231,6 +231,10 @@ class ConfigEditorPanel(Vertical):
 class ConfirmDialog(ModalScreen[bool]):
     BINDINGS = [
         Binding("escape", "dismiss(False)", show=False),
+        Binding("y", "dismiss(True)", show=False),
+        Binding("н", "dismiss(True)", show=False),
+        Binding("n", "dismiss(False)", show=False),
+        Binding("т", "dismiss(False)", show=False),
         Binding("left", "app.focus_previous", show=False),
         Binding("right", "app.focus_next", show=False),
     ]
@@ -383,10 +387,10 @@ class WorkingDirectoryDialog(ModalScreen[WorkingDirResult]):
 
 class SessionsPanel(Vertical):
     BINDINGS = [
-        Binding("d", "clear_or_stop", "stop/clear"),
-        Binding("в", "clear_or_stop", show=False),
+        Binding("x", "clear_or_stop", "kill/clear"),
+        Binding("ч", "clear_or_stop", show=False),
         Binding("delete", "clear_or_stop", show=False),
-        Binding("c", "clear_finished", "clear finished"),
+        Binding("c", "clear_finished", "clear done"),
         Binding("с", "clear_finished", show=False),
     ]
 
@@ -414,15 +418,15 @@ class SessionsPanel(Vertical):
             with Horizontal(id="sessions-footer"):
                 yield Button("Attach", id="sessions-attach", classes="editor-button")
                 yield Button(
-                    "New terminal",
+                    "New shell",
                     id="sessions-new-terminal",
                     classes="editor-button",
                 )
                 yield Button(
-                    "Stop / Clear", id="sessions-clear-one", classes="editor-button"
+                    "Kill / Clear", id="sessions-clear-one", classes="editor-button"
                 )
                 yield Button(
-                    "Clear finished",
+                    "Clear done",
                     id="sessions-clear-finished",
                     classes="editor-button",
                 )
@@ -439,8 +443,13 @@ class SessionsPanel(Vertical):
             self._on_highlight(None)
             return
 
+        ordered_sessions = sorted(
+            sessions,
+            key=lambda session: (session.is_running, session.started_at, session.id),
+            reverse=True,
+        )
         target_index = 0
-        for index, session in enumerate(sessions):
+        for index, session in enumerate(ordered_sessions):
             option_list.add_option(
                 Option(self._format_session(session), id=str(session.id))
             )
@@ -556,19 +565,19 @@ class _AppFooter(Footer):
             if isinstance(child, FooterKey):
                 if child.action == "command_palette":
                     palette_keys.append(child)
-                elif child.key in {"d", "c", "ctrl+s", "escape"}:
+                elif child.key in {"x", "c", "ctrl+s", "escape"}:
                     panel_keys.append(child)
                 elif child.key.startswith("ctrl+"):
-                    if sessions_open and child.key == "ctrl+d":
-                        child = FooterKey(
-                            child.key,
-                            child.key_display,
-                            "new terminal",
-                            child.action,
-                        ).data_bind(compact=Footer.compact)
                     ctrl_keys.append(child)
-                elif child.key in {"f1", "f2", "f3", "f5"}:
+                elif child.key in {"1", "2", "3", "5", "f1", "f2", "f3", "f5"}:
                     if not hide_f_keys:
+                        if child.key in {"1", "2", "3", "5"}:
+                            child = FooterKey(
+                                child.key,
+                                f"F{child.key}/{child.key}",
+                                child.description,
+                                child.action,
+                            ).data_bind(compact=Footer.compact)
                         f_keys.append(child)
                 else:
                     if (
@@ -578,7 +587,7 @@ class _AppFooter(Footer):
                         child = FooterKey(
                             child.key,
                             child.key_display,
-                            "run term",
+                            "run shell",
                             child.action,
                         ).data_bind(compact=Footer.compact)
                     other_keys.append(child)
@@ -613,14 +622,19 @@ class TerminalRunnerApp(App[None]):
     APP_NAME = "TerminalRunner"
     TITLE = APP_NAME
     BINDINGS = [
-        Binding("ctrl+d", "open_terminal", "terminal", priority=True),
-        Binding("ctrl+q", "quit", "quit"),
-        Binding("f1", "show_command", "cmd info"),
-        Binding("f2", "toggle_config_editor", "edit cmds"),
-        Binding("f3", "toggle_sessions_panel", "sessions"),
-        Binding("f5", "reload_config", "reload cmds"),
+        Binding("ctrl+d", "open_terminal", "shell", priority=True),
+        Binding("ctrl+t", "open_new_terminal", "new shell", priority=True),
+        Binding("ctrl+q", "quit", "quit", show=False),
+        Binding("1", "digit_show_command", "cmd info"),
+        Binding("f1", "show_command", show=False),
+        Binding("2", "digit_toggle_config_editor", "edit cmds"),
+        Binding("f2", "toggle_config_editor", show=False),
+        Binding("3", "digit_toggle_sessions_panel", "sessions"),
+        Binding("f3", "toggle_sessions_panel", show=False),
+        Binding("5", "digit_reload_config", "reload cmds"),
+        Binding("f5", "reload_config", show=False),
         Binding("slash", "open_filter", "filter"),
-        Binding("w", "set_working_directory", "set dir"),
+        Binding("w", "set_working_directory", "workdir"),
         Binding("ц", "set_working_directory", show=False),
         Binding("b", "run_selected_background", "run bg"),
         Binding("и", "run_selected_background", show=False),
@@ -635,6 +649,7 @@ class TerminalRunnerApp(App[None]):
         Binding("up", "select_previous", show=False),
         Binding("down", "select_next", show=False),
         Binding("ctrl+в", "open_terminal", show=False, priority=True),
+        Binding("ctrl+е", "open_new_terminal", show=False, priority=True),
         Binding("ctrl+й", "quit", show=False),
     ]
 
@@ -782,6 +797,23 @@ class TerminalRunnerApp(App[None]):
             return len(self.screen_stack) == 1 and self._panel_is_open()
         if action == "show_command":
             return len(self.screen_stack) == 1 and not self.configuration_error
+        if action == "digit_show_command":
+            return (
+                len(self.screen_stack) == 1
+                and not self.configuration_error
+                and not self._config_editor_is_open()
+                and not filter_focused
+            )
+        if action in {
+            "digit_toggle_config_editor",
+            "digit_toggle_sessions_panel",
+            "digit_reload_config",
+        }:
+            return (
+                len(self.screen_stack) == 1
+                and not self._config_editor_is_open()
+                and not filter_focused
+            )
         if action == "toggle_sessions_panel":
             return len(self.screen_stack) == 1
         if action in {"open_filter", "set_working_directory"}:
@@ -803,7 +835,7 @@ class TerminalRunnerApp(App[None]):
                 and not self._panel_is_open()
                 and not filter_focused
             )
-        if action == "open_terminal":
+        if action in {"open_terminal", "open_new_terminal"}:
             return len(self.screen_stack) == 1
         return True
 
@@ -987,6 +1019,11 @@ class TerminalRunnerApp(App[None]):
         self.action_run_selected()
 
     async def on_key(self, event: Key) -> None:
+        if event.key == "ctrl+з":
+            event.prevent_default()
+            event.stop()
+            self.action_command_palette()
+            return
         if (
             event.key == "escape"
             and len(self.screen_stack) == 1
@@ -1007,12 +1044,26 @@ class TerminalRunnerApp(App[None]):
             self._focus_selected_button()
 
     def action_open_terminal(self) -> None:
-        if self._sessions_panel_is_open() or not any(
-            session.is_running for session in self.sessions
-        ):
+        if self._sessions_panel_is_open():
+            session_id = self.query_one(SessionsPanel).selected_session_id()
+            if session_id is not None:
+                self._attach_session_by_id(session_id)
+            else:
+                self._open_new_shell()
+            return
+        running_sessions = [
+            session for session in self.sessions if session.is_running
+        ]
+        if not running_sessions:
             self._open_new_shell()
             return
+        if len(running_sessions) == 1:
+            self._attach_session(running_sessions[0])
+            return
         self.action_toggle_sessions_panel()
+
+    def action_open_new_terminal(self) -> None:
+        self._open_new_shell()
 
     def _open_new_shell(self) -> None:
         with self.suspend():
@@ -1026,6 +1077,18 @@ class TerminalRunnerApp(App[None]):
             self._finish_command(result)
         else:
             self._set_window_title(self.APP_NAME)
+
+    def action_digit_show_command(self) -> None:
+        self.action_show_command()
+
+    async def action_digit_toggle_config_editor(self) -> None:
+        await self.action_toggle_config_editor()
+
+    def action_digit_toggle_sessions_panel(self) -> None:
+        self.action_toggle_sessions_panel()
+
+    async def action_digit_reload_config(self) -> None:
+        await self.action_reload_config()
 
     def action_show_command(self) -> None:
         if self.configuration_error:
