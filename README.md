@@ -3,8 +3,7 @@
 [🇷🇺 Читать на русском](README.ru.md)
 
 TerminalRunner is a cross-platform TUI launcher for running preconfigured commands in a standard terminal.
-<img width="1100" height="620" alt="image" src="https://github.com/user-attachments/assets/d3ea13e9-3582-4be6-95bb-1e848a36278c" />
-
+<img width="1087" height="577" alt="image" src="https://github.com/user-attachments/assets/343dbe03-653c-43a9-96b6-758e074b8163" />
 
 ## Quick Start
 
