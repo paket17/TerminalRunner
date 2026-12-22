@@ -1465,7 +1465,8 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.screen.query_one("#working-dir-error").display)
 
             path_input.value = str(target_dir)
-            await pilot.pause()
+            apply_button = app.screen.query_one("#working-dir-apply", Button)
+            await self._wait_until(lambda: not apply_button.has_class("-active"))
             await pilot.click("#working-dir-apply")
             await pilot.pause()
             self.assertEqual(app.working_directory, target_dir.resolve())

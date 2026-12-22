@@ -14,16 +14,16 @@ from terminalrunner.config import (
 
 class CommandConfigurationTests(unittest.TestCase):
     def test_frozen_application_uses_config_next_to_executable(self) -> None:
-        with (
-            patch.dict("os.environ", {}, clear=True),
-            patch("terminalrunner.config.sys.frozen", True, create=True),
-            patch(
-                "terminalrunner.config.sys.executable", r"D:\Apps\TerminalRunner.exe"
-            ),
-        ):
-            path = default_config_path()
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "TerminalRunner.exe"
+            with (
+                patch.dict("os.environ", {}, clear=True),
+                patch("terminalrunner.config.sys.frozen", True, create=True),
+                patch("terminalrunner.config.sys.executable", str(executable)),
+            ):
+                path = default_config_path()
 
-        self.assertEqual(path, Path(r"D:\Apps\commands.yaml"))
+            self.assertEqual(path, Path(directory).resolve() / "commands.yaml")
 
     def test_environment_config_has_priority(self) -> None:
         with patch.dict(
