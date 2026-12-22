@@ -929,6 +929,7 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
 
             await pilot.click("#config-editor-close")
             self.assertIsInstance(app.screen, ConfirmDiscardDialog)
+            await self._wait_until(lambda: bool(app.screen.query("#confirm-discard")))
             await pilot.click("#confirm-discard")
 
             self.assertFalse(panel.display)
