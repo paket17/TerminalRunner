@@ -102,96 +102,97 @@ class PtyProcessProtocol(Protocol):
     def close(self, force: bool = False) -> None: ...
 
 
-class _PosixPtyProcess:
-    """PtyProcessProtocol adapter over Python's stdlib pty module."""
+if sys.platform != "win32":
+    class _PosixPtyProcess:
+        """PtyProcessProtocol adapter over Python's stdlib pty module."""
 
-    def __init__(self, master_fd: int, proc: object) -> None:
-        self._master_fd = master_fd
-        self._proc = proc
-        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self.exitstatus: int | None = None
+        def __init__(self, master_fd: int, proc: object) -> None:
+            self._master_fd = master_fd
+            self._proc = proc
+            self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            self.exitstatus: int | None = None
 
-    @classmethod
-    def spawn(
-        cls,
-        argv: list[str],
-        dimensions: tuple[int, int] = (24, 80),
-        cwd: str | None = None,
-    ) -> _PosixPtyProcess:
-        import pty
-        import subprocess
+        @classmethod
+        def spawn(
+            cls,
+            argv: list[str],
+            dimensions: tuple[int, int] = (24, 80),
+            cwd: str | None = None,
+        ) -> _PosixPtyProcess:
+            import pty
+            import subprocess
 
-        master_fd, slave_fd = pty.openpty()  # type: ignore[attr-defined]
-        instance = cls(master_fd, None)
-        instance.setwinsize(*dimensions)
-        try:
-            proc = subprocess.Popen(
-                argv,
-                stdin=slave_fd,
-                stdout=slave_fd,
-                stderr=slave_fd,
-                cwd=cwd,
-                start_new_session=True,
-                close_fds=True,
-            )
-        finally:
-            os.close(slave_fd)
-        instance._proc = proc
-        return instance
-
-    def read(self, size: int = 1024) -> str:
-        try:
-            data = os.read(self._master_fd, size)
-        except OSError as error:
-            raise EOFError("Pty is closed") from error
-        if not data:
-            raise EOFError("Pty is closed")
-        return self._decoder.decode(data, final=False)
-
-    def write(self, s: str) -> int:
-        return os.write(self._master_fd, s.encode("utf-8"))
-
-    def setwinsize(self, rows: int, cols: int) -> None:
-        import fcntl
-        import struct
-        import termios
-
-        winsize = struct.pack("HHHH", rows, cols, 0, 0)
-        fcntl.ioctl(self._master_fd, termios.TIOCSWINSZ, winsize)  # type: ignore[attr-defined]
-
-    def isalive(self) -> bool:
-        import subprocess
-
-        proc = self._proc
-        if not isinstance(proc, subprocess.Popen):
-            return False
-        code = proc.poll()
-        if code is None:
-            return True
-        self.exitstatus = code
-        return False
-
-    def terminate(self, force: bool = False) -> bool:
-        import subprocess
-
-        proc = self._proc
-        if not isinstance(proc, subprocess.Popen):
-            return True
-        if force:
-            proc.kill()
-        else:
-            proc.terminate()
-        return True
-
-    def close(self, force: bool = False) -> None:
-        if force and self.isalive():
-            self.terminate(force=True)
-        if self._master_fd >= 0:
+            master_fd, slave_fd = pty.openpty()
+            instance = cls(master_fd, None)
+            instance.setwinsize(*dimensions)
             try:
-                os.close(self._master_fd)
-            except OSError:
-                pass
-            self._master_fd = -1
+                proc = subprocess.Popen(
+                    argv,
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    cwd=cwd,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+            finally:
+                os.close(slave_fd)
+            instance._proc = proc
+            return instance
+
+        def read(self, size: int = 1024) -> str:
+            try:
+                data = os.read(self._master_fd, size)
+            except OSError as error:
+                raise EOFError("Pty is closed") from error
+            if not data:
+                raise EOFError("Pty is closed")
+            return self._decoder.decode(data, final=False)
+
+        def write(self, s: str) -> int:
+            return os.write(self._master_fd, s.encode("utf-8"))
+
+        def setwinsize(self, rows: int, cols: int) -> None:
+            import fcntl
+            import struct
+            import termios
+
+            winsize = struct.pack("HHHH", rows, cols, 0, 0)
+            fcntl.ioctl(self._master_fd, termios.TIOCSWINSZ, winsize)
+
+        def isalive(self) -> bool:
+            import subprocess
+
+            proc = self._proc
+            if not isinstance(proc, subprocess.Popen):
+                return False
+            code = proc.poll()
+            if code is None:
+                return True
+            self.exitstatus = code
+            return False
+
+        def terminate(self, force: bool = False) -> bool:
+            import subprocess
+
+            proc = self._proc
+            if not isinstance(proc, subprocess.Popen):
+                return True
+            if force:
+                proc.kill()
+            else:
+                proc.terminate()
+            return True
+
+        def close(self, force: bool = False) -> None:
+            if force and self.isalive():
+                self.terminate(force=True)
+            if self._master_fd >= 0:
+                try:
+                    os.close(self._master_fd)
+                except OSError:
+                    pass
+                self._master_fd = -1
 
 
 def spawn_pty_process(
@@ -204,36 +205,38 @@ def spawn_pty_process(
         return _spawn_winpty_preserving_std_handles(
             argv, dimensions=dimensions, cwd=cwd
         )
-    return _PosixPtyProcess.spawn(argv, dimensions=dimensions, cwd=cwd)
+    else:
+        return _PosixPtyProcess.spawn(argv, dimensions=dimensions, cwd=cwd)
 
 
-def _spawn_winpty_preserving_std_handles(
-    argv: list[str],
-    dimensions: tuple[int, int] = (24, 80),
-    cwd: str | None = None,
-) -> PtyProcessProtocol:
-    from winpty import PtyProcess as WinPtyProcess  # type: ignore[import-untyped]
+if sys.platform == "win32":
+    def _spawn_winpty_preserving_std_handles(
+        argv: list[str],
+        dimensions: tuple[int, int] = (24, 80),
+        cwd: str | None = None,
+    ) -> PtyProcessProtocol:
+        from winpty import PtyProcess as WinPtyProcess  # type: ignore[import-untyped]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
-    kernel32.GetStdHandle.restype = wintypes.HANDLE
-    kernel32.SetStdHandle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
-    kernel32.SetStdHandle.restype = wintypes.BOOL
-    invalid_handle = wintypes.HANDLE(-1).value
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.SetStdHandle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+        kernel32.SetStdHandle.restype = wintypes.BOOL
+        invalid_handle = wintypes.HANDLE(-1).value
 
-    # pywinpty's spawn() replaces the host process's standard handles with
-    # non-inheritable handles, causing grandchildren in subsequent shells to
-    # lose stdout/stderr.
-    with _WINPTY_SPAWN_LOCK:
-        saved_handles = [
-            (std_id, kernel32.GetStdHandle(std_id)) for std_id in _STD_HANDLES
-        ]
-        try:
-            return WinPtyProcess.spawn(argv, cwd=cwd, dimensions=dimensions)  # type: ignore[no-any-return]
-        finally:
-            for std_id, handle in saved_handles:
-                if handle and handle != invalid_handle:
-                    kernel32.SetStdHandle(std_id, handle)
+        # pywinpty's spawn() replaces the host process's standard handles with
+        # non-inheritable handles, causing grandchildren in subsequent shells to
+        # lose stdout/stderr.
+        with _WINPTY_SPAWN_LOCK:
+            saved_handles = [
+                (std_id, kernel32.GetStdHandle(std_id)) for std_id in _STD_HANDLES
+            ]
+            try:
+                return WinPtyProcess.spawn(argv, cwd=cwd, dimensions=dimensions)  # type: ignore[no-any-return]
+            finally:
+                for std_id, handle in saved_handles:
+                    if handle and handle != invalid_handle:
+                        kernel32.SetStdHandle(std_id, handle)
 
 
 def terminal_dimensions() -> tuple[int, int]:
@@ -292,7 +295,8 @@ def bridge_console_input(
     """Forward raw host keyboard input to a PTY until done_event or Ctrl+D."""
     if sys.platform == "win32":
         return _bridge_input_windows(done_event, on_input, on_resize)
-    return _bridge_input_posix(done_event, on_input, on_resize)
+    else:
+        return _bridge_input_posix(done_event, on_input, on_resize)
 
 
 def wait_for_return_key() -> None:
@@ -313,157 +317,165 @@ def wait_for_return_key() -> None:
         import tty
 
         fd = sys.stdin.fileno()
-        old_settings = termios.tcgetattr(fd)  # type: ignore[attr-defined]
-        tty.setraw(fd)  # type: ignore[attr-defined]
+        old_settings = termios.tcgetattr(fd)
+        tty.setraw(fd)
         try:
-            termios.tcflush(fd, termios.TCIFLUSH)  # type: ignore[attr-defined]
+            termios.tcflush(fd, termios.TCIFLUSH)
             while True:
                 ch = os.read(fd, 1).decode("utf-8", errors="replace")
                 if ch in ("\r", "\n", CTRL_D, "\x1b"):
                     return
         finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)  # type: ignore[attr-defined]
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
-def _bridge_input_windows(
-    done_event: Event,
-    on_input: Callable[[str], None],
-    on_resize: Callable[[int, int], None],
-) -> bool:
-    import ctypes
-    from ctypes import wintypes
+if sys.platform == "win32":
+    def _bridge_input_windows(
+        done_event: Event,
+        on_input: Callable[[str], None],
+        on_resize: Callable[[int, int], None],
+    ) -> bool:
+        import ctypes
+        from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
-    kernel32.GetStdHandle.restype = wintypes.HANDLE
-    kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.GetConsoleMode.restype = wintypes.BOOL
-    kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel32.SetConsoleMode.restype = wintypes.BOOL
-    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
-    kernel32.ReadConsoleInputW.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(_INPUT_RECORD),
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    kernel32.ReadConsoleInputW.restype = wintypes.BOOL
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.ReadConsoleInputW.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_INPUT_RECORD),
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.ReadConsoleInputW.restype = wintypes.BOOL
 
-    handle = kernel32.GetStdHandle(_STD_INPUT_HANDLE)
-    previous_mode = wintypes.DWORD()
-    has_mode = bool(kernel32.GetConsoleMode(handle, ctypes.byref(previous_mode)))
-    if has_mode:
-        kernel32.SetConsoleMode(handle, _ENABLE_VIRTUAL_TERMINAL_INPUT)
-
-    max_events = 1024
-    input_records = (_INPUT_RECORD * max_events)()
-    read_count = wintypes.DWORD(0)
-    last_size = terminal_dimensions()
-
-    try:
-        while not done_event.is_set():
-            current_size = terminal_dimensions()
-            if current_size != last_size:
-                last_size = current_size
-                on_resize(*current_size)
-
-            if not has_mode:
-                done_event.wait(timeout=0.05)
-                continue
-
-            wait_result = kernel32.WaitForSingleObject(handle, 50)
-            if wait_result != _WAIT_OBJECT_0:
-                if wait_result != _WAIT_TIMEOUT:
-                    done_event.wait(timeout=0.05)
-                continue
-
-            if not kernel32.ReadConsoleInputW(
-                handle,
-                input_records,
-                max_events,
-                ctypes.byref(read_count),
-            ):
-                continue
-
-            keys: list[str] = []
-            for record in input_records[: read_count.value]:
-                if record.EventType == _KEY_EVENT:
-                    key_event = record.Event.KeyEvent
-                    if not key_event.bKeyDown:
-                        continue
-                    if key_event.dwControlKeyState and key_event.wVirtualKeyCode == 0:
-                        continue
-                    key = key_event.uChar.UnicodeChar
-                    ctrl_pressed = bool(
-                        key_event.dwControlKeyState
-                        & (_LEFT_CTRL_PRESSED | _RIGHT_CTRL_PRESSED)
-                    )
-                    alt_pressed = bool(
-                        key_event.dwControlKeyState
-                        & (_LEFT_ALT_PRESSED | _RIGHT_ALT_PRESSED)
-                    )
-                    if key == CTRL_D or (
-                        key_event.wVirtualKeyCode == _VK_D
-                        and ctrl_pressed
-                        and not alt_pressed
-                    ):
-                        if keys:
-                            on_input("".join(keys))
-                        return True
-                    if key and key != "\x00":
-                        keys.append(key)
-                elif record.EventType == _WINDOW_BUFFER_SIZE_EVENT:
-                    size = record.Event.WindowBufferSizeEvent.dwSize
-                    new_size = (max(1, int(size.Y)), max(1, int(size.X)))
-                    if new_size != last_size:
-                        last_size = new_size
-                        on_resize(*new_size)
-
-            if keys:
-                on_input("".join(keys))
-    finally:
+        handle = kernel32.GetStdHandle(_STD_INPUT_HANDLE)
+        previous_mode = wintypes.DWORD()
+        has_mode = bool(kernel32.GetConsoleMode(handle, ctypes.byref(previous_mode)))
         if has_mode:
-            kernel32.SetConsoleMode(handle, previous_mode.value)
-    return False
+            kernel32.SetConsoleMode(handle, _ENABLE_VIRTUAL_TERMINAL_INPUT)
+
+        max_events = 1024
+        input_records = (_INPUT_RECORD * max_events)()
+        read_count = wintypes.DWORD(0)
+        last_size = terminal_dimensions()
+
+        try:
+            while not done_event.is_set():
+                current_size = terminal_dimensions()
+                if current_size != last_size:
+                    last_size = current_size
+                    on_resize(*current_size)
+
+                if not has_mode:
+                    done_event.wait(timeout=0.05)
+                    continue
+
+                wait_result = kernel32.WaitForSingleObject(handle, 50)
+                if wait_result != _WAIT_OBJECT_0:
+                    if wait_result != _WAIT_TIMEOUT:
+                        done_event.wait(timeout=0.05)
+                    continue
+
+                if not kernel32.ReadConsoleInputW(
+                    handle,
+                    input_records,
+                    max_events,
+                    ctypes.byref(read_count),
+                ):
+                    continue
+
+                keys: list[str] = []
+                for record in input_records[: read_count.value]:
+                    if record.EventType == _KEY_EVENT:
+                        key_event = record.Event.KeyEvent
+                        if not key_event.bKeyDown:
+                            continue
+                        if (
+                            key_event.dwControlKeyState
+                            and key_event.wVirtualKeyCode == 0
+                        ):
+                            continue
+                        key = key_event.uChar.UnicodeChar
+                        ctrl_pressed = bool(
+                            key_event.dwControlKeyState
+                            & (_LEFT_CTRL_PRESSED | _RIGHT_CTRL_PRESSED)
+                        )
+                        alt_pressed = bool(
+                            key_event.dwControlKeyState
+                            & (_LEFT_ALT_PRESSED | _RIGHT_ALT_PRESSED)
+                        )
+                        if key == CTRL_D or (
+                            key_event.wVirtualKeyCode == _VK_D
+                            and ctrl_pressed
+                            and not alt_pressed
+                        ):
+                            if keys:
+                                on_input("".join(keys))
+                            return True
+                        if key and key != "\x00":
+                            keys.append(key)
+                    elif record.EventType == _WINDOW_BUFFER_SIZE_EVENT:
+                        size = record.Event.WindowBufferSizeEvent.dwSize
+                        new_size = (max(1, int(size.Y)), max(1, int(size.X)))
+                        if new_size != last_size:
+                            last_size = new_size
+                            on_resize(*new_size)
+
+                if keys:
+                    on_input("".join(keys))
+        finally:
+            if has_mode:
+                kernel32.SetConsoleMode(handle, previous_mode.value)
+        return False
 
 
-def _bridge_input_posix(
-    done_event: Event,
-    on_input: Callable[[str], None],
-    on_resize: Callable[[int, int], None],
-) -> bool:
-    import select
-    import termios
-    import tty
+else:
+    def _bridge_input_posix(
+        done_event: Event,
+        on_input: Callable[[str], None],
+        on_resize: Callable[[int, int], None],
+    ) -> bool:
+        import select
+        import termios
+        import tty
 
-    fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)  # type: ignore[attr-defined]
-    tty.setraw(fd)  # type: ignore[attr-defined]
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    last_size = terminal_dimensions()
-    try:
-        while not done_event.is_set():
-            current_size = terminal_dimensions()
-            if current_size != last_size:
-                last_size = current_size
-                on_resize(*current_size)
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+        tty.setraw(fd)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        last_size = terminal_dimensions()
+        try:
+            while not done_event.is_set():
+                current_size = terminal_dimensions()
+                if current_size != last_size:
+                    last_size = current_size
+                    on_resize(*current_size)
 
-            readable, _, _ = select.select([fd], [], [], 0.05)
-            if not readable:
-                continue
-            data = os.read(fd, 1024)
-            if not data:
-                return True
-            text = decoder.decode(data, final=False)
-            if not text:
-                continue
-            if CTRL_D in text:
-                before, _, _ = text.partition(CTRL_D)
-                if before:
-                    on_input(before)
-                return True
-            on_input(text)
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)  # type: ignore[attr-defined]
-    return False
+                readable, _, _ = select.select([fd], [], [], 0.05)
+                if not readable:
+                    continue
+                data = os.read(fd, 1024)
+                if not data:
+                    return True
+                text = decoder.decode(data, final=False)
+                if not text:
+                    continue
+                if CTRL_D in text:
+                    before, _, _ = text.partition(CTRL_D)
+                    if before:
+                        on_input(before)
+                    return True
+                on_input(text)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        return False

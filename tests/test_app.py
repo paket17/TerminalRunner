@@ -170,16 +170,34 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
         async with second_app.run_test():
             self.assertEqual(second_app.theme, theme)
 
+    async def _wait_until(
+        self, predicate: Callable[[], bool], timeout: float = 5.0
+    ) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not predicate():
+            if asyncio.get_running_loop().time() >= deadline:
+                self.fail(f"Condition was not met within {timeout:.1f}s")
+            await asyncio.sleep(0.05)
+
+    def _palette_has_options(
+        self, app: TerminalRunnerApp, min_count: int = 1
+    ) -> bool:
+        if not isinstance(app.screen, CommandPalette):
+            return False
+        lists = app.screen.query(OptionList)
+        return bool(lists) and lists.first().option_count >= min_count
+
     async def test_changing_theme_keeps_command_buttons_visible(self) -> None:
         app = TerminalRunnerApp(CATALOG_PATH, self.state_path)
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+p")
-            await asyncio.sleep(0.5)
+            await self._wait_until(lambda: self._palette_has_options(app))
             await pilot.press("ctrl+end", "enter")
-            await asyncio.sleep(0.5)
+            await self._wait_until(lambda: self._palette_has_options(app, min_count=4))
             await pilot.press("ctrl+home", "enter")
-            await asyncio.sleep(0.5)
+            await self._wait_until(lambda: not isinstance(app.screen, CommandPalette))
+            await pilot.pause()
 
             self.assertNotIsInstance(app.screen, CommandPalette)
             self.assertEqual(len(list(app.query(".command-button"))), len(app.commands))
@@ -196,9 +214,10 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+p")
-            await asyncio.sleep(0.3)
+            await self._wait_until(lambda: self._palette_has_options(app))
             await pilot.press("escape")
-            await asyncio.sleep(0.3)
+            await self._wait_until(lambda: not isinstance(app.screen, CommandPalette))
+            await pilot.pause()
 
             command_list = app.query_one("#command-list")
             app.update_styles(command_list)
@@ -218,9 +237,10 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(titles, ["Theme", "Quit", "App info"])
             await pilot.press("ctrl+p")
-            await asyncio.sleep(0.3)
+            await self._wait_until(lambda: self._palette_has_options(app))
             self.assertFalse(app.screen.query_one("#--input").display)
             await pilot.press("escape")
+            await self._wait_until(lambda: not isinstance(app.screen, CommandPalette))
             await pilot.pause()
 
     async def test_app_info_panel_displays_readme_and_closes(self) -> None:
@@ -228,26 +248,27 @@ class TerminalRunnerAppTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test() as pilot:
             await pilot.press("ctrl+p")
-            await asyncio.sleep(0.5)
+            await self._wait_until(lambda: self._palette_has_options(app))
             await pilot.press("ctrl+home", "enter")
-            await asyncio.sleep(0.5)
+            await self._wait_until(lambda: app.query_one(AppInfoPanel).display)
+            markdown = app.query_one("#app-info-markdown", Markdown)
+            await self._wait_until(lambda: "Quick Start" in markdown.source)
             await pilot.pause()
 
             panel = app.query_one(AppInfoPanel)
             self.assertTrue(panel.display)
             self.assertFalse(app.query_one("#command-list").display)
             self.assertFalse(app.query_one("#command-summary").display)
-            markdown = app.query_one("#app-info-markdown", Markdown)
             self.assertIn("TerminalRunner", markdown.source)
             self.assertIn("Quick Start", markdown.source)
 
             markdown.post_message(Markdown.LinkClicked(markdown, "README.ru.md"))
-            await asyncio.sleep(0.2)
+            await self._wait_until(lambda: "Быстрый старт" in markdown.source)
             await pilot.pause()
             self.assertIn("Быстрый старт", markdown.source)
 
             markdown.post_message(Markdown.LinkClicked(markdown, "README.md"))
-            await asyncio.sleep(0.2)
+            await self._wait_until(lambda: "Quick Start" in markdown.source)
             await pilot.pause()
             self.assertIn("Quick Start", markdown.source)
 
